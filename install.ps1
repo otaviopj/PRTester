@@ -52,7 +52,9 @@ if ((Test-Path $installed) -and ((Get-Content $installed -Raw).Trim() -eq $rel.t
 }
 
 # Guarda uma cópia deste script para o botão "Atualizar" do app.
-if ($PSCommandPath) { Copy-Item $PSCommandPath (Join-Path $base 'install.ps1') -Force }
+$saved = Join-Path $base 'install.ps1'
+if ($PSCommandPath -and ($PSCommandPath -ne $saved)) { Copy-Item $PSCommandPath $saved -Force }
+elseif ($PSCommandPath) { <# já é a cópia guardada #> }
 else { (Invoke-RestMethod "https://raw.githubusercontent.com/$Repo/main/install.ps1" -Headers $headers) | Set-Content (Join-Path $base 'install.ps1') -Encoding utf8 }
 
 $exe = Join-Path $app 'PRTester.Agent.exe'
