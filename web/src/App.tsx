@@ -153,6 +153,12 @@ export default function App() {
         <Title order={4} mb="md">PR<Text span c="blue" inherit>Tester</Text></Title>
         <NavLink label="Novo teste" leftSection={<IconFlask size={16} />} active={view === 'test'} onClick={() => setView('test')} />
         <NavLink label="Ajustes" leftSection={<IconSettings size={16} />} active={view === 'settings'} onClick={() => setView('settings')} />
+        <Stack gap={2} mt="auto">
+          <Text size="xs" c="dimmed">Versão {upd?.current ?? '…'}</Text>
+          {upd?.available
+            ? <Text size="xs" c="blue">Nova: {upd.latest}</Text>
+            : <Button size="compact-xs" variant="subtle" w="fit-content" onClick={() => api<typeof upd>('/api/update?force=true').then(setUpd).catch(() => undefined)}>Buscar atualização</Button>}
+        </Stack>
       </AppShell.Navbar>
       <AppShell.Main>
         {upd?.available && (

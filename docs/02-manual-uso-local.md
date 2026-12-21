@@ -38,6 +38,7 @@ Uso diário: atalho **PRTester** na área de trabalho (ver `01-instalacao.md`). 
 5. Web: botão **Abrir http://localhost:5xxxx/** (porta livre 51000–51999). WPF: a janela abre sozinha.
 6. **Parar tudo** encerra os apps. Novo teste também encerra o anterior. Mantém a pasta de trabalho principal (bin/obj), então rodar de novo é rápido; só apaga o worktree temporário de merge, se tiver sobrado. Para liberar espaço use Ajustes → Armazenamento.
 7. Todo teste faz **fetch** antes: usa o commit mais recente do branch e do destino. Os dois SHAs aparecem no card e no relatório. Sem rede, segue com aviso "pode estar desatualizado".
+9. A versão instalada aparece no rodapé do menu lateral; **Buscar atualização** consulta o GitHub na hora.
 8. Ao abrir a tela, a lista faz fetch sozinha; se o branch escolhido ganhou commits, aparece aviso azul. Botão **Atualizar lista (fetch)** força.
 
 ## 5. Banco de dados
