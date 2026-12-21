@@ -1,0 +1,18 @@
+# Decisões
+Formato: não editar entradas antigas; substituir por nova e marcar a antiga (ver AGENTS.md §3).
+
+1. Agente nativo Windows (.NET 10) em 127.0.0.1:5099 + SPA; não é serviço (WPF/IIS Express precisam do desktop).
+2. UI: React + Mantine, tema escuro, sem login (local).
+3. Repositório: modo A (espelho com alternates), clone do usuário só leitura.
+4. Worktrees em %LOCALAPPDATA%\PRTester\work; 1 reutilizado + merge efêmero; limite em GB.
+5. Banco opcional; perfis em Ajustes, senha com DPAPI; banco de teste na Fase 2.
+6. Merge N1/N2/N3 no MVP.
+7. Nuvem: build/execução nunca na nuvem (hospedagem compartilhada/Cloudflare não executam VS/IIS Express/WPF). Opções: Cloudflare Tunnel + Access, ou painel central com agente local por polling. Detalhes em docs/03-hospedagem-nuvem.md.
+8. Pendência de segurança: token efêmero + checagem Host/Origin na API; obrigatório antes de qualquer exposição via túnel.
+10. Merge: N1 `git merge-tree --write-tree` no espelho; N2 merge `--no-commit --no-ff` em worktree efêmero `<repo>-merge`; N3 = build pós-merge (execução pós-merge adiada). Relatório .md no job. Verificado com um branch de teste → develop (limpo, build ok). Caso com conflito ainda sem teste real.
+11. Segurança (parcial da #8): `/api` só aceita Host 127.0.0.1/localhost:5099 e Origin local (403 caso contrário). Token efêmero ainda pendente; continua obrigatório antes de túnel.
+12. Perfis de banco em profiles.json com senha DPAPI (CurrentUser); overlay em Conexao.xml do worktree; Produção exige confirmação na API e na UI. Projeto marcado SupportedOSPlatform windows.
+14. Fetch a cada execução (SHA do branch e do destino registrados no job/relatório; falha de rede = aviso, segue). `/api/branches/refresh` + aviso na UI de commits novos. Parar NÃO apaga o worktree principal (rebuild lento ~30-100 s); só o temporário `<repo>-merge`, também limpo no boot do agente.
+13. Token efêmero (resolve a pendência #8 para uso local): gerado a cada início, embutido no index.html (meta), exigido em `/api` via `X-PRTester-Token`. Backup/restore em `/api/backup` e `/api/restore` (config.json + profiles.json). Instalação por `scripts/instalar.ps1` (publish em %LOCALAPPDATA%\PRTester\app + atalho com `--open`). Túnel/nuvem ainda exige Access na frente (docs/03).
+9. Documentação (docs/02 e 03) e AGENTS.md são parte da entrega e mudam junto com o código.
+15. Distribuição pública: nome PRTester, MIT, sem termos da empresa no repo (projetos vêm da config local projects, pasta padrão Documents\Repos). install.ps1 único (irm|iex) baixa o último release (zip self-contained win-x64 + sha256), instala em %LOCALAPPDATA%\PRTester\app e guarda cópia p/ o botão Atualizar do app (/api/update, /api/update/apply). Release por tag * via GitHub Actions. Repositório precisa ser público (privado exigiria token em cada máquina).

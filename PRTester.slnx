@@ -1,0 +1,11 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/PRTester.Agent/PRTester.Agent.csproj" />
+    <Project Path="src/PRTester.Application/PRTester.Application.csproj" />
+    <Project Path="src/PRTester.Domain/PRTester.Domain.csproj" />
+    <Project Path="src/PRTester.Infrastructure/PRTester.Infrastructure.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/PRTester.Tests/PRTester.Tests.csproj" />
+  </Folder>
+</Solution>

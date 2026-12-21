@@ -1,0 +1,60 @@
+name: release
+
+# Publica um release ao criar uma tag, por exemplo: git tag v1.0.0 && git push origin v1.0.0
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Versão e repositório
+        shell: pwsh
+        run: |
+          "VERSION=$('${{ github.ref_name }}'.TrimStart('v'))" >> $env:GITHUB_ENV
+
+      - name: Front-end
+        shell: pwsh
+        run: |
+          cd web
+          npm ci
+          npm run build
+
+      - name: Testes
+        run: dotnet test PRTester.slnx -c Release --nologo
+
+      - name: Publicar (self-contained win-x64)
+        shell: pwsh
+        run: >
+          dotnet publish src/PRTester.Agent -c Release -r win-x64 --self-contained true
+          -p:Version=${{ env.VERSION }} -p:UpdateRepo=${{ github.repository }}
+          -o out --nologo
+
+      - name: Empacotar e calcular SHA256
+        shell: pwsh
+        run: |
+          Compress-Archive -Path out\* -DestinationPath PRTester-win-x64.zip
+          $h = (Get-FileHash PRTester-win-x64.zip -Algorithm SHA256).Hash.ToLower()
+          "$h  PRTester-win-x64.zip" | Set-Content PRTester-win-x64.zip.sha256 -Encoding ascii
+
+      - name: Criar release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: >
+          gh release create "${{ github.ref_name }}" PRTester-win-x64.zip PRTester-win-x64.zip.sha256
+          --title "PRTester ${{ github.ref_name }}" --generate-notes
