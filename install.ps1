@@ -30,7 +30,7 @@ trap {
     Say "ERRO: $($_.Exception.Message)"
     $oldDir = "$app.old"
     if (-not (Test-Path $app) -and (Test-Path $oldDir)) { Move-Item $oldDir $app }
-    if ($script:killed) { $e = Join-Path $app 'PRTester.Agent.exe'; if (Test-Path $e) { Start-Process $e -ArgumentList '--open' -WorkingDirectory $app } }
+    if ($script:killed) { $e = Join-Path $app 'PRTester.Agent.exe'; if (Test-Path $e) { if ($StatusFile) { Start-Process $e -WorkingDirectory $app } else { Start-Process $e -ArgumentList '--open' -WorkingDirectory $app } } }
     break
 }
 
@@ -98,3 +98,4 @@ $s.TargetPath = $exe; $s.Arguments = '--open'; $s.WorkingDirectory = $app; $s.Wi
 foreach ($tool in 'git') { if (-not (Get-Command $tool -ErrorAction SilentlyContinue)) { Write-Warning "$tool não encontrado no PATH. Instale antes de usar." } }
 Say "PRTester $($rel.tag_name) instalado."
 if ($Open) { Start-Process $exe -ArgumentList '--open' -WorkingDirectory $app }
+elseif ($StatusFile) { Start-Process $exe -WorkingDirectory $app }   # atualização pelo botão: reinicia sem abrir aba nova (a página atual recarrega sozinha)
