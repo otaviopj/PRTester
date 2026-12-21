@@ -28,7 +28,7 @@ export default function App() {
   const [branch, setBranch] = useState<string | null>(null);
   const [target, setTarget] = useState<string | null>('develop');
   const [mode, setMode] = useState('iso');
-  const [upd, setUpd] = useState<{ current: string; latest?: string; available: boolean }>();
+  const [upd, setUpd] = useState<{ current: string; latest?: string; available: boolean; error?: string }>();
   const [updating, setUpdating] = useState(false);
   useEffect(() => { api<typeof upd>('/api/update').then(setUpd).catch(() => undefined); }, []);
   const [catalog, setCatalog] = useState<string[]>([]);
@@ -157,7 +157,12 @@ export default function App() {
           <Text size="xs" c="dimmed">Versão {upd?.current ?? '…'}</Text>
           {upd?.available
             ? <Text size="xs" c="blue">Nova: {upd.latest}</Text>
-            : <Button size="compact-xs" variant="subtle" w="fit-content" onClick={() => api<typeof upd>('/api/update?force=true').then(setUpd).catch(() => undefined)}>Buscar atualização</Button>}
+            : <>
+                <Button size="compact-xs" variant="subtle" w="fit-content" onClick={() => api<typeof upd>('/api/update?force=true').then(setUpd).catch(() => undefined)}>Buscar atualização</Button>
+                {upd?.error
+                  ? <Text size="xs" c="red">{upd.error}</Text>
+                  : upd?.latest && <Text size="xs" c="dimmed">Você está na última versão.</Text>}
+              </>}
         </Stack>
       </AppShell.Navbar>
       <AppShell.Main>

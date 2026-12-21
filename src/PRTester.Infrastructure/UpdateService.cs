@@ -21,6 +21,15 @@ public sealed class UpdateService(ConfigStore store)
     public static string Repo =>
         Assembly.GetEntryAssembly()?.GetCustomAttributes<AssemblyMetadataAttribute>().FirstOrDefault(a => a.Key == "UpdateRepo")?.Value ?? "";
 
+    private static readonly HttpClient NoRedirect = CreateNoRedirectClient();
+
+    private static HttpClient CreateNoRedirectClient()
+    {
+        var c = new HttpClient(new HttpClientHandler { AllowAutoRedirect = false }) { Timeout = TimeSpan.FromSeconds(8) };
+        c.DefaultRequestHeaders.UserAgent.Add(new ProductInfoHeaderValue("PRTester", "1"));
+        return c;
+    }
+
     private static HttpClient CreateClient()
     {
         var c = new HttpClient { Timeout = TimeSpan.FromSeconds(8) };
@@ -37,9 +46,13 @@ public sealed class UpdateService(ConfigStore store)
             return _cache = new(cur, null, false, null, "Repositório de atualização não configurado neste build.");
         try
         {
-            using var doc = JsonDocument.Parse(await Http.GetStringAsync($"https://api.github.com/repos/{Repo}/releases/latest", ct));
-            var tag = doc.RootElement.GetProperty("tag_name").GetString() ?? "";
-            var notes = doc.RootElement.TryGetProperty("body", out var b) ? b.GetString() : null;
+            // /releases/latest redireciona para /releases/tag/vX.Y.Z; nao conta no limite da API do GitHub (60/h por IP).
+            using var resp = await NoRedirect.GetAsync($"https://github.com/{Repo}/releases/latest", ct);
+            var loc = resp.Headers.Location?.ToString() ?? "";
+            var idx = loc.LastIndexOf("/tag/", StringComparison.Ordinal);
+            if (idx < 0) throw new HttpRequestException("Nenhum release publicado.");
+            var tag = Uri.UnescapeDataString(loc[(idx + 5)..]);
+            string? notes = null;
             var avail = Version.TryParse(tag.TrimStart('v'), out var latest) && Version.TryParse(cur, out var now) && latest > now;
             _cache = new(cur, tag.TrimStart('v'), avail, notes, null);
         }
