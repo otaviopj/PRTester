@@ -5,7 +5,8 @@
 param(
     [string]$Repo = 'otaviopj/PRTester',
     [switch]$Open,
-    [int]$WaitPid = 0
+    [int]$WaitPid = 0,
+    [string]$StatusFile = ''   # o app lê este arquivo para mostrar a etapa na tela
 )
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
@@ -16,10 +17,24 @@ $app = Join-Path $base 'app'
 $tmp = Join-Path ([IO.Path]::GetTempPath()) ("prtester-" + [guid]::NewGuid().ToString('N'))
 $headers = @{ 'User-Agent' = 'PRTester-installer'; 'Accept' = 'application/vnd.github+json' }
 
+function Say([string]$m) {
+    Write-Host $m
+    if ($StatusFile) { try { Set-Content -Path $StatusFile -Value $m -Encoding utf8 } catch { } }
+}
+$script:killed = $false
+# Qualquer falha: registra o erro para o app mostrar, devolve a versão anterior se já tinha sido movida e reabre o app se ele foi encerrado.
+trap {
+    Say "ERRO: $($_.Exception.Message)"
+    $oldDir = "$app.old"
+    if (-not (Test-Path $app) -and (Test-Path $oldDir)) { Move-Item $oldDir $app }
+    if ($script:killed) { $e = Join-Path $app 'PRTester.Agent.exe'; if (Test-Path $e) { Start-Process $e -ArgumentList '--open' -WorkingDirectory $app } }
+    break
+}
+
 if ($Repo -like 'OWNER/*') { throw "Defina o repositório: -Repo dono/nome (ou edite o valor padrão do script)." }
 if ($WaitPid -gt 0) { Wait-Process -Id $WaitPid -Timeout 30 -ErrorAction SilentlyContinue }
 
-Write-Host "Consultando último release de $Repo ..."
+Say "Consultando o ultimo release..."
 # Descobre a tag pelo redirect de /releases/latest (a API do GitHub limita 60 consultas/h por IP e falha em redes compartilhadas).
 $resp = Invoke-WebRequest "https://github.com/$Repo/releases/latest" -UseBasicParsing -Headers @{ 'User-Agent' = 'PRTester-installer' }
 $final = if ($resp.BaseResponse.ResponseUri) { $resp.BaseResponse.ResponseUri.AbsoluteUri } else { $resp.BaseResponse.RequestMessage.RequestUri.AbsoluteUri }
@@ -37,15 +52,20 @@ if ((Test-Path $installed) -and ((Get-Content $installed -Raw).Trim() -eq $rel.t
     New-Item -ItemType Directory -Path $tmp | Out-Null
     try {
         $zip = Join-Path $tmp 'app.zip'
-        Write-Host "Baixando $($rel.tag_name) ..."
+        Say "Baixando $($rel.tag_name)..."
         Invoke-WebRequest $zipAsset.browser_download_url -OutFile $zip -Headers @{ 'User-Agent' = 'PRTester-installer' }
+        Say "Verificando integridade (SHA256)..."
         $expected = ((Invoke-RestMethod $shaAsset.browser_download_url -Headers @{ 'User-Agent' = 'PRTester-installer' }) -split '\s+')[0].Trim().ToLower()
         $actual = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
         if ($expected -ne $actual) { throw "SHA256 não confere (esperado $expected, obtido $actual). Abortado." }
 
-        Get-CimInstance Win32_Process -Filter "Name='PRTester.Agent.exe'" | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }
+        Say "Extraindo arquivos..."
         $stage = Join-Path $tmp 'stage'
         Expand-Archive $zip -DestinationPath $stage
+        Say "Instalando $($rel.tag_name) (o PRTester vai reiniciar)..."
+        $script:killed = $true
+        Get-CimInstance Win32_Process -Filter "Name='PRTester.Agent.exe'" | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }
+        Start-Sleep -Milliseconds 800
         $old = "$app.old"
         if (Test-Path $old) { Remove-Item $old -Recurse -Force }
         if (Test-Path $app) { Move-Item $app $old }   # mantém a anterior para voltar se algo falhar
@@ -68,5 +88,5 @@ $s = (New-Object -ComObject WScript.Shell).CreateShortcut($lnk)
 $s.TargetPath = $exe; $s.Arguments = '--open'; $s.WorkingDirectory = $app; $s.WindowStyle = 7; $s.Save()
 
 foreach ($tool in 'git') { if (-not (Get-Command $tool -ErrorAction SilentlyContinue)) { Write-Warning "$tool não encontrado no PATH. Instale antes de usar." } }
-Write-Host "PRTester $($rel.tag_name) instalado. Atalho na área de trabalho: PRTester."
+Say "PRTester $($rel.tag_name) instalado."
 if ($Open) { Start-Process $exe -ArgumentList '--open' -WorkingDirectory $app }

@@ -30,8 +30,33 @@ export default function App() {
   const [branch, setBranch] = useState<string | null>(null);
   const [target, setTarget] = useState<string | null>('develop');
   const [mode, setMode] = useState('iso');
-  const [upd, setUpd] = useState<{ current: string; latest?: string; available: boolean; error?: string; dev?: boolean }>();
+  const [upd, setUpd] = useState<{ current: string; latest?: string; available: boolean; error?: string; dev?: boolean; releaseBase?: string }>();
   const [updating, setUpdating] = useState(false);
+  const [updStage, setUpdStage] = useState('');
+  const [updError, setUpdError] = useState<string>();
+  // Aplica a atualização e acompanha as etapas (o instalador grava a etapa; o app cai e volta ao trocar os arquivos).
+  const applyUpdate = async () => {
+    const from = upd?.current;
+    setUpdating(true); setUpdError(undefined); setUpdStage('Iniciando atualização...');
+    try { await api('/api/update/apply', {}); } catch (e) { setUpdating(false); setUpdError(String((e as Error).message)); return; }
+    let down = false;
+    for (let i = 0; i < 180; i++) {
+      await new Promise((r) => setTimeout(r, 1000));
+      try {
+        if (down) {
+          const u = await api<{ current: string }>('/api/update');
+          if (u.current !== from) { setUpdStage('Concluído. Recarregando...'); location.reload(); return; }
+        } else {
+          const s = await api<{ status?: string | null }>('/api/update/status');
+          if (s.status?.startsWith('ERRO')) { setUpdating(false); setUpdError(s.status); return; }
+          if (s.status) setUpdStage(s.status);
+        }
+      } catch {
+        if (!down) { down = true; setUpdStage('Reiniciando o PRTester...'); }
+      }
+    }
+    setUpdating(false); setUpdError('A atualização demorou demais. Feche e abra o PRTester; se continuar, rode o instalador de novo.');
+  };
   const [stopping, setStopping] = useState(false);
   const [stopped, setStopped] = useState(false);
   useEffect(() => { api<typeof upd>('/api/update').then(setUpd).catch(() => undefined); }, []);
@@ -166,6 +191,8 @@ export default function App() {
         <NavLink label="Ajustes" leftSection={<IconSettings size={16} />} active={view === 'settings'} onClick={() => setView('settings')} />
         <Stack gap={2} mt="auto">
           <Text size="xs" c="dimmed">{upd?.dev ? 'Modo desenvolvimento' : `Versão ${upd?.current ?? '…'}`}</Text>
+          {!upd?.dev && upd?.releaseBase && upd.current && <Text size="xs" component="a" href={`${upd.releaseBase}${upd.current}`} target="_blank" rel="noreferrer" c="blue">Novidades da versão atual</Text>}
+          {!upd?.dev && upd?.available && upd.releaseBase && <Text size="xs" component="a" href={`${upd.releaseBase}${upd.latest}`} target="_blank" rel="noreferrer" c="blue">Novidades da {upd.latest}</Text>}
           {upd?.dev ? null : upd?.available
             ? <Text size="xs" c="blue">Nova: {upd.latest}</Text>
             : <>
@@ -177,11 +204,12 @@ export default function App() {
         </Stack>
       </AppShell.Navbar>
       <AppShell.Main>
+        {updError && <Alert color="red" mb="md" title="Falha ao atualizar" withCloseButton onClose={() => setUpdError(undefined)}>{updError}</Alert>}
         {upd?.available && (
           <Alert color="blue" mb="md" title={`Nova versão ${upd.latest} disponível (atual ${upd.current})`}>
             <Group justify="space-between" wrap="nowrap">
-              <Text size="sm">{updating ? 'Atualizando… o PRTester vai fechar e reabrir sozinho.' : 'Suas configurações e perfis são mantidos.'}</Text>
-              <Button size="xs" loading={updating} onClick={() => run(async () => { setUpdating(true); try { await api('/api/update/apply', {}); } catch (e) { setUpdating(false); throw e; } })}>Atualizar agora</Button>
+              <Text size="sm">{updating ? updStage : 'Suas configurações e perfis são mantidos.'}</Text>
+              <Button size="xs" loading={updating} onClick={applyUpdate}>Atualizar agora</Button>
             </Group>
           </Alert>
         )}

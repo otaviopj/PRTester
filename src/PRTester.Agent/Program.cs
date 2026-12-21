@@ -246,15 +246,15 @@ app.MapGet("/api/update", async (UpdateService u, IHostEnvironment env, bool? fo
         return Results.Ok(new { current = "dev", available = false, dev = true });
     return Results.Ok(await u.CheckAsync(force == true, ct));
 });
-app.MapPost("/api/update/apply", async (UpdateService u, IHostApplicationLifetime life, CancellationToken ct) =>
+app.MapPost("/api/update/apply", async (UpdateService u, CancellationToken ct) =>
 {
     var info = await u.CheckAsync(true, ct);
     if (!info.Available) return Results.BadRequest(new { error = "Já está na versão mais recente." });
     try { u.StartInstaller(); }
     catch (InvalidOperationException e) { return Results.BadRequest(new { error = e.Message }); }
-    _ = Task.Run(async () => { await Task.Delay(500); life.StopApplication(); });
     return Results.Ok(new { updating = info.Latest });
 });
+app.MapGet("/api/update/status", (UpdateService u) => Results.Ok(new { status = u.ReadStatus() }));
 
 // Projetos (.csproj) que o tester executa: lista editável, nada fixo no código.
 app.MapPost("/api/projects", async (ProjectsRequest req, ConfigStore s, CancellationToken ct) =>
