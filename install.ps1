@@ -20,10 +20,15 @@ if ($Repo -like 'OWNER/*') { throw "Defina o repositório: -Repo dono/nome (ou e
 if ($WaitPid -gt 0) { Wait-Process -Id $WaitPid -Timeout 30 -ErrorAction SilentlyContinue }
 
 Write-Host "Consultando último release de $Repo ..."
-$rel = Invoke-RestMethod "https://api.github.com/repos/$Repo/releases/latest" -Headers $headers
-$zipAsset = $rel.assets | Where-Object name -eq 'PRTester-win-x64.zip' | Select-Object -First 1
-$shaAsset = $rel.assets | Where-Object name -eq 'PRTester-win-x64.zip.sha256' | Select-Object -First 1
-if (-not $zipAsset -or -not $shaAsset) { throw "Release $($rel.tag_name) sem zip/sha256." }
+# Descobre a tag pelo redirect de /releases/latest (a API do GitHub limita 60 consultas/h por IP e falha em redes compartilhadas).
+$resp = Invoke-WebRequest "https://github.com/$Repo/releases/latest" -UseBasicParsing -Headers @{ 'User-Agent' = 'PRTester-installer' }
+$final = if ($resp.BaseResponse.ResponseUri) { $resp.BaseResponse.ResponseUri.AbsoluteUri } else { $resp.BaseResponse.RequestMessage.RequestUri.AbsoluteUri }
+if ($final -notmatch '/releases/tag/(?<t>[^/?#]+)') { throw "Nenhum release publicado em $Repo." }
+$tagName = [uri]::UnescapeDataString($Matches['t'])
+$dl = "https://github.com/$Repo/releases/download/$tagName"
+$rel = [pscustomobject]@{ tag_name = $tagName }
+$zipAsset = [pscustomobject]@{ browser_download_url = "$dl/PRTester-win-x64.zip" }
+$shaAsset = [pscustomobject]@{ browser_download_url = "$dl/PRTester-win-x64.zip.sha256" }
 
 $installed = Join-Path $app 'version.txt'
 if ((Test-Path $installed) -and ((Get-Content $installed -Raw).Trim() -eq $rel.tag_name) -and -not $WaitPid) {
