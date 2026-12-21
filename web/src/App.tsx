@@ -190,11 +190,15 @@ export default function App() {
         <NavLink label="Novo teste" leftSection={<IconFlask size={16} />} active={view === 'test'} onClick={() => setView('test')} />
         <NavLink label="Ajustes" leftSection={<IconSettings size={16} />} active={view === 'settings'} onClick={() => setView('settings')} />
         <Stack gap={2} mt="auto">
-          <Text size="xs" c="dimmed">{upd?.dev ? 'Modo desenvolvimento' : `Versão ${upd?.current ?? '…'}`}</Text>
-          {!upd?.dev && upd?.releaseBase && upd.current && <Text size="xs" component="a" href={`${upd.releaseBase}${upd.current}`} target="_blank" rel="noreferrer" c="blue">Novidades da versão atual</Text>}
-          {!upd?.dev && upd?.available && upd.releaseBase && <Text size="xs" component="a" href={`${upd.releaseBase}${upd.latest}`} target="_blank" rel="noreferrer" c="blue">Novidades da {upd.latest}</Text>}
+          {upd?.dev
+            ? <Text size="xs" c="dimmed">Modo desenvolvimento</Text>
+            : upd?.releaseBase && upd.current
+              ? <Text size="xs" c="dimmed" component="a" href={`${upd.releaseBase}${upd.current}`} target="_blank" rel="noreferrer" td="underline" title="Ver o que mudou nesta versão">Versão {upd.current} · o que mudou</Text>
+              : <Text size="xs" c="dimmed">Versão {upd?.current ?? '…'}</Text>}
           {upd?.dev ? null : upd?.available
-            ? <Text size="xs" c="blue">Nova: {upd.latest}</Text>
+            ? (upd.releaseBase
+              ? <Text size="xs" c="blue" component="a" href={`${upd.releaseBase}${upd.latest}`} target="_blank" rel="noreferrer" td="underline" title="Ver o que mudou na nova versão">Nova: {upd.latest} · o que mudou</Text>
+              : <Text size="xs" c="blue">Nova: {upd.latest}</Text>)
             : <>
                 <Button size="compact-xs" variant="subtle" w="fit-content" onClick={() => api<typeof upd>('/api/update?force=true').then(setUpd).catch(() => undefined)}>Buscar atualização</Button>
                 {upd?.error
