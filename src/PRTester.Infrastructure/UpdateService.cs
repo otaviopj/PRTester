@@ -88,6 +88,7 @@ public sealed class UpdateService(ConfigStore store)
         var psi = new ProcessStartInfo("powershell.exe")
         {
             UseShellExecute = false, CreateNoWindow = true,
+            WorkingDirectory = store.DataRoot,   // não herdar a pasta 'app' (travaria a troca de arquivos)
             ArgumentList = { "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script, "-Repo", Repo, "-StatusFile", StatusFile },
         };
         Process.Start(psi);

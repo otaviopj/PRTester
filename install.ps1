@@ -14,6 +14,9 @@ $ProgressPreference = 'SilentlyContinue'
 
 $base = Join-Path $env:LOCALAPPDATA 'PRTester'
 $app = Join-Path $base 'app'
+# O app inicia este script com a pasta 'app' como diretório atual; sair dela, senão o próprio script trava a troca.
+New-Item -ItemType Directory -Path $base -Force | Out-Null
+Set-Location $base
 $tmp = Join-Path ([IO.Path]::GetTempPath()) ("prtester-" + [guid]::NewGuid().ToString('N'))
 $headers = @{ 'User-Agent' = 'PRTester-installer'; 'Accept' = 'application/vnd.github+json' }
 
@@ -68,7 +71,12 @@ if ((Test-Path $installed) -and ((Get-Content $installed -Raw).Trim() -eq $rel.t
         Start-Sleep -Milliseconds 800
         $old = "$app.old"
         if (Test-Path $old) { Remove-Item $old -Recurse -Force }
-        if (Test-Path $app) { Move-Item $app $old }   # mantém a anterior para voltar se algo falhar
+        if (Test-Path $app) {   # mantém a anterior para voltar se algo falhar; tenta de novo se algo ainda segura a pasta
+            for ($i = 1; ; $i++) {
+                try { Move-Item $app $old; break }
+                catch { if ($i -ge 10) { throw }; Start-Sleep -Seconds 1 }
+            }
+        }
         New-Item -ItemType Directory -Path (Split-Path $app) -Force | Out-Null
         Move-Item $stage $app
         Set-Content -Path $installed -Value $rel.tag_name -Encoding ascii
