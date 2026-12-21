@@ -88,7 +88,9 @@ export default function App() {
   const loadBranches = useCallback(async (r: Repo, preferred?: string) => {
     const b = await api<Branch[]>(`/api/branches?repoId=${encodeURIComponent(r.id)}`);
     setBranches(b);
-    setBranch(preferred && b.some((x) => x.name === preferred) ? preferred : (b.find((x) => x.isCurrent)?.name ?? b[0]?.name ?? null));
+    // Não sobrescreve a escolha do usuário feita enquanto a lista carregava (fetch deixa o carregamento lento).
+    setBranch((cur) => cur && b.some((x) => x.name === cur) ? cur
+      : preferred && b.some((x) => x.name === preferred) ? preferred : (b.find((x) => x.isCurrent)?.name ?? b[0]?.name ?? null));
   }, []);
 
   // Fetch silencioso: avisa se o branch escolhido (ou o destino) ganhou commits desde a lista carregada.
@@ -160,7 +162,7 @@ export default function App() {
   });
 
   type Job = { id: string; branch: string; sha: string; targetSha?: string; fetchWarning?: string; state: string; stage: string; percent?: number | null; elapsedSeconds: number; results: Record<string, string>; apps?: { project: string; kind: string; pid: number; url: string | null; httpsUrl?: string | null }[]; log: string[] };
-  type MergeChk = { clean: boolean; ahead: number; behind: number; conflicts: { path: string; lastAuthor: string }[]; details: string };
+  type MergeChk = { clean: boolean; ahead: number; behind: number; conflicts: { path: string; lastAuthor: string; url?: string | null }[]; details: string; branchUrl?: string | null };
   const [chk, setChk] = useState<MergeChk>();
   useEffect(() => {
     setChk(undefined);
@@ -188,7 +190,7 @@ export default function App() {
 
   const data = useMemo(() => branches.map((b) => ({
     value: b.name,
-    label: `${b.name}${b.isCurrent ? '  (em uso no seu clone)' : ''}${b.localOnly ? '  [só local]' : ''} · ${new Date(b.lastCommit).toLocaleDateString('pt-BR')} · ${b.author}`,
+    label: `${b.name}${b.isCurrent ? '  (em uso no seu clone)' : ''}${b.localOnly ? '  [só local]' : ''} · ${new Date(b.lastCommit).toLocaleDateString('pt-BR')} · ${b.author} · ${b.sha}`,
   })), [branches]);
   const onProjects = (v: string[]) => v.length > 0 && setProjects(v);
   const hasClone = (resolved?.candidates.length ?? 0) > 0;
@@ -279,8 +281,15 @@ export default function App() {
             {mode === 'mrg' && !chk && <Text size="xs" c="dimmed">Simulando merge…</Text>}
             {chk && (
               <Alert color={chk.clean ? 'teal' : 'red'} title={chk.clean ? 'Merge limpo' : `Conflito em ${chk.conflicts.length} arquivo(s)`}>
-                <Text size="xs">{branch}: {chk.ahead} à frente, {chk.behind} atrás de {target}.</Text>
-                {chk.conflicts.map((c) => <Text key={c.path} size="xs" ff="monospace">{c.path} · {c.lastAuthor}</Text>)}
+                <Text size="xs">
+                  {chk.branchUrl ? <a href={chk.branchUrl} target="_blank" rel="noreferrer">{branch}</a> : branch}
+                  : {chk.ahead} à frente, {chk.behind} atrás de {target}.
+                </Text>
+                {chk.conflicts.map((c) => (
+                  <Text key={c.path} size="xs" ff="monospace">
+                    {c.url ? <a href={c.url} target="_blank" rel="noreferrer">{c.path}</a> : c.path} · {c.lastAuthor}
+                  </Text>
+                ))}
               </Alert>
             )}
           </Stack></Card>
