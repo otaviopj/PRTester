@@ -33,19 +33,29 @@ export default function App() {
   const [upd, setUpd] = useState<{ current: string; latest?: string; available: boolean; error?: string; dev?: boolean; releaseBase?: string }>();
   const [updating, setUpdating] = useState(false);
   const [updStage, setUpdStage] = useState('');
+  const [checking, setChecking] = useState(false);
+  const [checkedAt, setCheckedAt] = useState<string>();
+  const checkUpdate = async () => {
+    setChecking(true);
+    try { setUpd(await api<NonNullable<typeof upd>>('/api/update?force=true')); setCheckedAt(new Date().toLocaleTimeString('pt-BR')); }
+    catch { /* mantém o estado anterior */ }
+    finally { setChecking(false); }
+  };
   const [updError, setUpdError] = useState<string>();
   // Aplica a atualização e acompanha as etapas (o instalador grava a etapa; o app cai e volta ao trocar os arquivos).
   const applyUpdate = async () => {
-    const from = upd?.current;
     setUpdating(true); setUpdError(undefined); setUpdStage('Iniciando atualização...');
     try { await api('/api/update/apply', {}); } catch (e) { setUpdating(false); setUpdError(String((e as Error).message)); return; }
     let down = false;
+    let downTicks = 0;
     for (let i = 0; i < 180; i++) {
       await new Promise((r) => setTimeout(r, 1000));
       try {
         if (down) {
-          const u = await api<{ current: string }>('/api/update');
-          if (u.current !== from) { setUpdStage('Concluído. Recarregando...'); location.reload(); return; }
+          // Novo processo = novo token: a página antiga não consegue chamar /api. Basta o servidor responder em '/'.
+          const r = await fetch('/', { cache: 'no-store' });
+          if (r.ok) { setUpdStage('Concluído. Recarregando...'); location.reload(); return; }
+          if (++downTicks === 25) setUpdStage('Reiniciando o PRTester... se a página não recarregar sozinha, pressione Ctrl+F5.');
         } else {
           const s = await api<{ status?: string | null }>('/api/update/status');
           if (s.status?.startsWith('ERRO')) { setUpdating(false); setUpdError(s.status); return; }
@@ -200,10 +210,10 @@ export default function App() {
               ? <Text size="xs" c="blue" component="a" href={`${upd.releaseBase}${upd.latest}`} target="_blank" rel="noreferrer" td="underline" title="Ver o que mudou na nova versão">Nova: {upd.latest} · o que mudou</Text>
               : <Text size="xs" c="blue">Nova: {upd.latest}</Text>)
             : <>
-                <Button size="compact-xs" variant="subtle" w="fit-content" onClick={() => api<typeof upd>('/api/update?force=true').then(setUpd).catch(() => undefined)}>Buscar atualização</Button>
+                <Button size="compact-xs" variant="subtle" w="fit-content" loading={checking} disabled={checking} onClick={checkUpdate}>{checking ? 'Buscando...' : 'Buscar atualização'}</Button>
                 {upd?.error
                   ? <Text size="xs" c="red">{upd.error}</Text>
-                  : upd?.latest && <Text size="xs" c="dimmed">Você está na última versão.</Text>}
+                  : upd?.latest && <Text size="xs" c="dimmed">Você está na última versão{checkedAt ? ` (verificado às ${checkedAt})` : ''}.</Text>}
               </>}
         </Stack>
       </AppShell.Navbar>
