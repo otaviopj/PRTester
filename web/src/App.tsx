@@ -71,7 +71,7 @@ export default function App() {
       setBranches(res.branches);
       if (res.warning) setNotice({ text: res.warning, color: 'yellow' });
       else if (moved.length) setNotice({ text: `Commits novos em ${moved.join(', ')}. Lista atualizada; o teste vai usar o commit mais recente.`, color: 'blue' });
-      else setNotice(undefined);
+      else setNotice({ text: `Branches atualizados às ${new Date().toLocaleTimeString('pt-BR')}.`, color: 'teal' });
     } catch (e) { setNotice({ text: String((e as Error).message), color: 'yellow' }); }
     finally { setRefreshing(false); }
   }, []);
@@ -223,11 +223,11 @@ export default function App() {
             {busy && <Loader size="xs" />}
             {notice && <Alert color={notice.color}>{notice.text}</Alert>}
             <Group justify="flex-end">
-              <Button size="xs" variant="subtle" loading={refreshing} disabled={!repo} onClick={() => repo && refresh(repo, branches, [branch, target])}>Atualizar lista (fetch)</Button>
+              <Button size="xs" variant="subtle" loading={refreshing} disabled={!repo} onClick={() => repo && refresh(repo, branches, [branch, target])}>Buscar últimas alterações (branch e destino)</Button>
             </Group>
             <Group grow>
-              <Select label="Branch a testar" searchable data={data} value={branch} onChange={setBranch} disabled={!repo} />
-              <Select label="Branch destino do merge" searchable data={data} value={target} onChange={setTarget} disabled={!repo} />
+              <Select label="Branch a testar" searchable data={data} value={branch} onChange={(v) => { setBranch(v); if (repo) refresh(repo, branches, [v, target]); }} disabled={!repo} />
+              <Select label="Branch destino do merge" searchable data={data} value={target} onChange={(v) => { setTarget(v); if (repo) refresh(repo, branches, [branch, v]); }} disabled={!repo} />
             </Group>
           </Stack></Card>
 
