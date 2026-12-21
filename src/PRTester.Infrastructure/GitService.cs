@@ -15,28 +15,39 @@ public sealed class GitService : IGitService
         return await WithPrAuthorsAsync(repoPath, Parse(raw, head), bare ? "" : "origin/", ct);
     }
 
-    /// <summary>Troca o autor pelo do primeiro commit do branch (quem abriu o PR). Só os 60 mais recentes; falha → mantém autor do último commit.</summary>
+    /// <summary>
+    /// Troca o autor pelo do primeiro commit exclusivo do branch (quem abriu o PR). A base é o branch de integração
+    /// (main/master/develop) com MENOS commits à frente: hotfix saem de develop, não de master. Sem commits exclusivos
+    /// ou falha → mantém o autor do último commit. Só os 60 mais recentes.
+    /// </summary>
     private static async Task<IReadOnlyList<BranchInfo>> WithPrAuthorsAsync(string repoPath, IReadOnlyList<BranchInfo> branches, string prefix, CancellationToken ct)
     {
-        string? baseRef = null;
-        foreach (var c in prefix.Length == 0 ? new[] { "HEAD" } : new[] { "origin/HEAD", "origin/main", "origin/master", "origin/develop" })
+        var bases = new List<string>();
+        foreach (var n in new[] { "main", "master", "develop" })
         {
-            try { await GitCli.RunAsync(repoPath, ct, "rev-parse", "--verify", "--quiet", c); baseRef = c; break; }
+            try { await GitCli.RunAsync(repoPath, ct, "rev-parse", "--verify", "--quiet", prefix + n); bases.Add(n); }
             catch (InvalidOperationException) { }
         }
-        if (baseRef is null) return branches;
+        if (bases.Count == 0) return branches;
         using var gate = new SemaphoreSlim(6);
         var tasks = branches.Select(async (b, i) =>
         {
-            if (i >= 60 || b.Name == baseRef || prefix + b.Name == baseRef) return b;
+            if (i >= 60 || bases.Contains(b.Name)) return b;
             await gate.WaitAsync(ct);
             try
             {
-                var first = (await GitCli.RunAsync(repoPath, ct, "log", "--first-parent", "--no-merges", "--reverse", "--format=%an", "-n", "1000", $"{baseRef}..{prefix}{b.Name}"))
+                string? best = null; var bestCount = int.MaxValue;
+                foreach (var bs in bases)
+                {
+                    var c = int.Parse((await GitCli.RunAsync(repoPath, ct, "rev-list", "--count", $"{prefix}{bs}..{prefix}{b.Name}")).Trim());
+                    if (c < bestCount) { bestCount = c; best = bs; }
+                }
+                if (best is null || bestCount == 0 || bestCount > 500) return b;
+                var first = (await GitCli.RunAsync(repoPath, ct, "log", "--no-merges", "--reverse", "--format=%an", $"{prefix}{best}..{prefix}{b.Name}"))
                     .Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).FirstOrDefault();
                 return first is null ? b : b with { Author = first };
             }
-            catch (InvalidOperationException) { return b; }
+            catch (Exception e) when (e is InvalidOperationException or FormatException) { return b; }
             finally { gate.Release(); }
         });
         return await Task.WhenAll(tasks);

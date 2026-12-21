@@ -148,6 +148,8 @@ app.MapGet("/api/branches", async (string repoId, ConfigStore s, IGitService git
 {
     var repo = (await s.LoadAsync(ct)).Repos.FirstOrDefault(r => r.Id == repoId);
     if (repo is null) return Results.NotFound(new { error = "Repositório não cadastrado." });
+    // Espelho desatualizado faz branch já remoto aparecer como "só local": atualiza ao listar (falha de rede não derruba).
+    try { await RepoService.FetchAsync(repo.MirrorPath, ct); } catch (InvalidOperationException) { }
     var local = await git.ListLocalBranchesAsync(repo.SourcePath, ct);
     var mirror = await git.ListBranchesAsync(repo.MirrorPath, ct);
     var inUse = local.FirstOrDefault(b => b.IsCurrent)?.Name;
