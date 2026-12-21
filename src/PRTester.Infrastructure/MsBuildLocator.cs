@@ -14,9 +14,26 @@ public static class MsBuildLocator
             await ProcRunner.RunLinesAsync(VsWhere,
                 ["-products", "*", "-find", @"MSBuild\**\Bin\MSBuild.exe"],
                 Path.GetDirectoryName(VsWhere)!, l => { if (found is null && File.Exists(l.Trim())) found = l.Trim(); }, ct);
-            if (found is not null) return found;
+            if (found is not null) return Prefer64(found);
         }
-        return ScanFolders();
+        var scanned = ScanFolders();
+        return scanned is null ? null : Prefer64(scanned);
+    }
+
+    /// <summary>Usa o MSBuild de 64 bits (Bin\amd64) quando existir: o de 32 bits estoura memória ao embutir recursos grandes (ex.: .rpt, CS1566 OutOfMemoryException).</summary>
+    public static string Prefer64(string msbuild)
+    {
+        var dir = Path.GetDirectoryName(msbuild);
+        if (dir is null || Path.GetFileName(dir).Equals("amd64", StringComparison.OrdinalIgnoreCase)) return msbuild;
+        var x64 = Path.Combine(dir, "amd64", "MSBuild.exe");
+        return File.Exists(x64) ? x64 : msbuild;
+    }
+
+    /// <summary>Fixa VisualStudioVersion pela versão do MSBuild escolhido. Sem isso, a variável herdada do ambiente (ex.: 18.0) faz o import de WebApplications.targets apontar para uma pasta v18.0 inexistente.</summary>
+    public static string VsProp(string msbuild)
+    {
+        var major = System.Diagnostics.FileVersionInfo.GetVersionInfo(msbuild).FileMajorPart;
+        return $"/p:VisualStudioVersion={major}.0";
     }
 
     /// <summary>Varre Program Files (x86) e Program Files; prefere a versão mais nova (2022 > 2019).</summary>

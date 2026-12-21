@@ -11,8 +11,10 @@ type Resolve = { defaultFolder: string; candidates: { path: string; origin: stri
 
 async function api<T>(url: string, body?: unknown): Promise<T> {
   const r = await fetch(url, body ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : undefined);
-  const j = await r.json();
-  if (!r.ok) throw new Error(j.error ?? r.statusText);
+  const text = await r.text();
+  let j: { error?: string } | undefined;
+  try { j = text ? JSON.parse(text) : undefined; } catch { /* resposta não-JSON */ }
+  if (!r.ok) throw new Error(j?.error ?? (text.trim().slice(0, 300) || `${r.status} ${r.statusText}`));
   return j as T;
 }
 
@@ -28,8 +30,10 @@ export default function App() {
   const [branch, setBranch] = useState<string | null>(null);
   const [target, setTarget] = useState<string | null>('develop');
   const [mode, setMode] = useState('iso');
-  const [upd, setUpd] = useState<{ current: string; latest?: string; available: boolean; error?: string }>();
+  const [upd, setUpd] = useState<{ current: string; latest?: string; available: boolean; error?: string; dev?: boolean }>();
   const [updating, setUpdating] = useState(false);
+  const [stopping, setStopping] = useState(false);
+  const [stopped, setStopped] = useState(false);
   useEffect(() => { api<typeof upd>('/api/update').then(setUpd).catch(() => undefined); }, []);
   const [catalog, setCatalog] = useState<string[]>([]);
   const [projects, setProjects] = useState<string[]>([]);
@@ -120,7 +124,7 @@ export default function App() {
     await loadBranches(r);
   });
 
-  type Job = { id: string; branch: string; sha: string; targetSha?: string; fetchWarning?: string; state: string; stage: string; percent?: number | null; elapsedSeconds: number; results: Record<string, string>; apps?: { project: string; kind: string; pid: number; url: string | null }[]; log: string[] };
+  type Job = { id: string; branch: string; sha: string; targetSha?: string; fetchWarning?: string; state: string; stage: string; percent?: number | null; elapsedSeconds: number; results: Record<string, string>; apps?: { project: string; kind: string; pid: number; url: string | null; httpsUrl?: string | null }[]; log: string[] };
   type MergeChk = { clean: boolean; ahead: number; behind: number; conflicts: { path: string; lastAuthor: string }[]; details: string };
   const [chk, setChk] = useState<MergeChk>();
   useEffect(() => {
@@ -129,16 +133,23 @@ export default function App() {
     api<MergeChk>('/api/merge-check', { repoId: repo.id, branch, target }).then(setChk).catch((e) => setError(String(e.message)));
   }, [mode, repo, branch, target]);
   const [job, setJob] = useState<Job & { check?: MergeChk; mergeResults?: Record<string, string>; report?: string }>();
-  const execute = () => run(async () => {
+  const [runError, setRunError] = useState<string>();
+  const [running, setRunning] = useState(false);
+  const execute = async () => {
     if (!repo || !branch) return;
-    const { id } = await api<{ id: string }>('/api/jobs', { repoId: repo.id, branch, projects, target: mode === 'mrg' ? target : undefined, profileId: profileId ?? undefined, confirmProd: profile?.env === 'Producao' ? confirmProd : undefined });
-    let j: NonNullable<typeof job>;
-    do {
-      j = await (await fetch(`/api/jobs/${id}`)).json();
-      setJob(j);
-      if (j.state === 'queued' || j.state === 'running') await new Promise((res) => setTimeout(res, 1000));
-    } while (j.state === 'queued' || j.state === 'running');
-  });
+    setRunning(true); setRunError(undefined); setJob(undefined); setStopped(false);
+    try {
+      const { id } = await api<{ id: string }>('/api/jobs', { repoId: repo.id, branch, projects, target: mode === 'mrg' ? target : undefined, profileId: profileId ?? undefined, confirmProd: profile?.env === 'Producao' ? confirmProd : undefined });
+      let j: NonNullable<typeof job>;
+      do {
+        j = await api<NonNullable<typeof job>>(`/api/jobs/${id}`);
+        setJob({ ...j, log: j.log ?? [] });
+        if (j.state === 'queued' || j.state === 'running') await new Promise((res) => setTimeout(res, 1000));
+      } while (j.state === 'queued' || j.state === 'running');
+      if (j.state === 'error') setRunError(j.stage || 'O teste falhou. Veja o log abaixo.');
+    } catch (e) { setRunError(String((e as Error).message)); }
+    finally { setRunning(false); }
+  };
 
   const data = useMemo(() => branches.map((b) => ({
     value: b.name,
@@ -154,8 +165,8 @@ export default function App() {
         <NavLink label="Novo teste" leftSection={<IconFlask size={16} />} active={view === 'test'} onClick={() => setView('test')} />
         <NavLink label="Ajustes" leftSection={<IconSettings size={16} />} active={view === 'settings'} onClick={() => setView('settings')} />
         <Stack gap={2} mt="auto">
-          <Text size="xs" c="dimmed">Versão {upd?.current ?? '…'}</Text>
-          {upd?.available
+          <Text size="xs" c="dimmed">{upd?.dev ? 'Modo desenvolvimento' : `Versão ${upd?.current ?? '…'}`}</Text>
+          {upd?.dev ? null : upd?.available
             ? <Text size="xs" c="blue">Nova: {upd.latest}</Text>
             : <>
                 <Button size="compact-xs" variant="subtle" w="fit-content" onClick={() => api<typeof upd>('/api/update?force=true').then(setUpd).catch(() => undefined)}>Buscar atualização</Button>
@@ -253,9 +264,10 @@ export default function App() {
             {profile?.env === 'Producao' && <Chip checked={confirmProd} onChange={setConfirmProd} color="red">Confirmo usar o banco de PRODUÇÃO</Chip>}
           </Stack></Card>
 
-          <Button size="md" leftSection={<IconPlayerPlay size={18} />} disabled={!branch || !repo || projects.length === 0 || (profile?.env === 'Producao' && !confirmProd)} loading={busy && !!job && job.state !== 'done' && job.state !== 'error'} onClick={execute}>
+          <Button size="md" leftSection={<IconPlayerPlay size={18} />} disabled={!branch || !repo || projects.length === 0 || (profile?.env === 'Producao' && !confirmProd)} loading={running} onClick={execute}>
             Executar teste · {projects.length} projeto(s) · {mode === 'iso' ? 'isolado' : 'isolado + pós-merge'}
           </Button>
+          {runError && <Alert color="red" title="Não foi possível executar o teste">{runError}</Alert>}
           {job && (
             <Card withBorder><Stack gap="xs">
               <Group justify="space-between">
@@ -268,10 +280,18 @@ export default function App() {
               {job.apps?.map((a) => (
                 <Group key={a.pid} gap="xs">
                   <Badge variant="light">{a.project}</Badge>
-                  {a.url ? <Button component="a" href={a.url} target="_blank" size="xs" variant="light">Abrir {a.url}</Button> : <Text size="xs">janela aberta (pid {a.pid})</Text>}
+                  {a.url ? <>
+                    <Button component="a" href={a.url} target="_blank" size="xs" variant="light">{a.project} · HTTP ({a.url})</Button>
+                    {a.httpsUrl && <Button component="a" href={a.httpsUrl} target="_blank" size="xs" variant="light" color="teal">{a.project} · HTTPS ({a.httpsUrl})</Button>}
+                  </> : <Text size="xs">janela aberta (pid {a.pid})</Text>}
                 </Group>
               ))}
-              {job.state === 'done' && <Button size="xs" color="red" variant="subtle" w="fit-content" onClick={() => fetch('/api/stop', { method: 'POST' })}>Parar tudo</Button>}
+              {job.state === 'done' && (stopped
+                ? <Alert color="teal" py={4}>Tudo parado: aplicativos encerrados.</Alert>
+                : <Button size="xs" color="red" variant="light" w="fit-content" loading={stopping} onClick={async () => {
+                    setStopping(true);
+                    try { await fetch('/api/stop', { method: 'POST' }); setStopped(true); } finally { setStopping(false); }
+                  }}>Parar tudo (encerrar aplicativos)</Button>)}
               {job.report && (
                 <Stack gap={4}>
                   <Text size="xs" c="dimmed">Relatório (copie e envie ao dev):</Text>

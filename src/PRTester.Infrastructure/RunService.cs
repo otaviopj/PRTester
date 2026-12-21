@@ -5,7 +5,7 @@ using System.Net.Sockets;
 
 namespace PRTester.Infrastructure;
 
-public sealed record RunningApp(string Project, string Kind, int Pid, string? Url);
+public sealed record RunningApp(string Project, string Kind, int Pid, string? Url, string? HttpsUrl = null);
 
 /// <summary>Sobe os projetos compilados: web via IIS Express (porta livre 51000–51999), WPF direto. Nada de shell livre.</summary>
 public sealed class RunService
@@ -34,10 +34,21 @@ public sealed class RunService
     {
         var iis = new[] { @"C:\Program Files (x86)\IIS Express\iisexpress.exe", @"C:\Program Files\IIS Express\iisexpress.exe" }.FirstOrDefault(File.Exists)
             ?? throw new InvalidOperationException("IIS Express não encontrado.");
-        var port = FreePort();
+        var port = FreePort(51000, 52000);
+        var sslPort = FreePort(44300, 44400, optional: true);
         var psi = new ProcessStartInfo(iis) { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true, WorkingDirectory = dir };
-        psi.ArgumentList.Add($"/path:{dir}");
-        psi.ArgumentList.Add($"/port:{port}");
+        string? config = sslPort is null ? null : BuildConfig(iis, name, dir, port, sslPort.Value);
+        if (config is null)
+        {
+            psi.ArgumentList.Add($"/path:{dir}");
+            psi.ArgumentList.Add($"/port:{port}");
+            sslPort = null;
+        }
+        else
+        {
+            psi.ArgumentList.Add($"/config:{config}");
+            psi.ArgumentList.Add("/site:PRTester");
+        }
         psi.ArgumentList.Add("/systray:false");
         var p = Process.Start(psi) ?? throw new InvalidOperationException("IIS Express não iniciou.");
         p.OutputDataReceived += (_, e) => { if (e.Data is not null) log("[iis] " + e.Data); };
@@ -53,9 +64,38 @@ public sealed class RunService
             catch (TaskCanceledException) when (!ct.IsCancellationRequested) { }
         }
         if (p.HasExited) throw new InvalidOperationException($"IIS Express encerrou (código {p.ExitCode}).");
-        var app = new RunningApp(name, "web", p.Id, url);
+        var app = new RunningApp(name, "web", p.Id, url, sslPort is null ? null : $"https://localhost:{sslPort}/");
         _running[p.Id] = (app, p);
         return app;
+    }
+
+    /// <summary>Config do IIS Express com site único (http + https na faixa 44300–44399, que usa o certificado de desenvolvimento). Null se não der.</summary>
+    private static string? BuildConfig(string iisExe, string name, string dir, int port, int sslPort)
+    {
+        try
+        {
+            var template = Path.Combine(Path.GetDirectoryName(iisExe)!, "config", "templates", "PersonalWebServer", "applicationhost.config");
+            if (!File.Exists(template)) return null;
+            var doc = System.Xml.Linq.XDocument.Load(template);
+            var sites = doc.Descendants("sites").First();
+            var site = sites.Elements("site").First();
+            site.SetAttributeValue("name", "PRTester");
+            site.Descendants("virtualDirectory").First().SetAttributeValue("physicalPath", dir);
+            var bindings = site.Element("bindings")!;
+            bindings.RemoveNodes();
+            bindings.Add(new System.Xml.Linq.XElement("binding", new System.Xml.Linq.XAttribute("protocol", "http"), new System.Xml.Linq.XAttribute("bindingInformation", $"*:{port}:localhost")));
+            bindings.Add(new System.Xml.Linq.XElement("binding", new System.Xml.Linq.XAttribute("protocol", "https"), new System.Xml.Linq.XAttribute("bindingInformation", $"*:{sslPort}:localhost")));
+            var folder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "PRTester", "iis");
+            Directory.CreateDirectory(folder);
+            var file = Path.Combine(folder, $"{port}.config");
+            using (var w = System.Xml.XmlWriter.Create(file, new System.Xml.XmlWriterSettings { Indent = true, Encoding = new System.Text.UTF8Encoding(false) }))
+                doc.Save(w);
+            return file;
+        }
+        catch (Exception e) when (e is IOException or System.Xml.XmlException or InvalidOperationException or UnauthorizedAccessException)
+        {
+            return null;
+        }
     }
 
     private RunningApp StartDesktop(string worktree, string name, string projDir, Action<string> log, DbProfile? profile)
@@ -89,13 +129,15 @@ public sealed class RunService
         _running.Clear();
     }
 
-    private static int FreePort()
+    private static int? FreePort(int from, int to, bool optional)
     {
-        for (var port = 51000; port < 52000; port++)
+        for (var port = from; port < to; port++)
         {
             try { var l = new TcpListener(System.Net.IPAddress.Loopback, port); l.Start(); l.Stop(); return port; }
             catch (SocketException) { }
         }
-        throw new InvalidOperationException("Sem porta livre em 51000–51999.");
+        return optional ? null : throw new InvalidOperationException($"Sem porta livre em {from}–{to - 1}.");
     }
+
+    private static int FreePort(int from, int to) => FreePort(from, to, false)!.Value;
 }

@@ -12,7 +12,34 @@ public sealed class GitService : IGitService
         var head = bare ? "" : (await GitCli.RunAsync(repoPath, ct, "rev-parse", "--abbrev-ref", "HEAD")).Trim();
         var raw = await GitCli.RunAsync(repoPath, ct, "for-each-ref", "--sort=-committerdate",
             "--format=%(refname:short)|%(objectname:short)|%(committerdate:iso-strict)|%(authorname)", bare ? "refs/heads" : "refs/remotes/origin");
-        return Parse(raw, head);
+        return await WithPrAuthorsAsync(repoPath, Parse(raw, head), bare ? "" : "origin/", ct);
+    }
+
+    /// <summary>Troca o autor pelo do primeiro commit do branch (quem abriu o PR). Só os 60 mais recentes; falha → mantém autor do último commit.</summary>
+    private static async Task<IReadOnlyList<BranchInfo>> WithPrAuthorsAsync(string repoPath, IReadOnlyList<BranchInfo> branches, string prefix, CancellationToken ct)
+    {
+        string? baseRef = null;
+        foreach (var c in prefix.Length == 0 ? new[] { "HEAD" } : new[] { "origin/HEAD", "origin/main", "origin/master", "origin/develop" })
+        {
+            try { await GitCli.RunAsync(repoPath, ct, "rev-parse", "--verify", "--quiet", c); baseRef = c; break; }
+            catch (InvalidOperationException) { }
+        }
+        if (baseRef is null) return branches;
+        using var gate = new SemaphoreSlim(6);
+        var tasks = branches.Select(async (b, i) =>
+        {
+            if (i >= 60 || b.Name == baseRef || prefix + b.Name == baseRef) return b;
+            await gate.WaitAsync(ct);
+            try
+            {
+                var first = (await GitCli.RunAsync(repoPath, ct, "log", "--first-parent", "--no-merges", "--reverse", "--format=%an", "-n", "1000", $"{baseRef}..{prefix}{b.Name}"))
+                    .Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).FirstOrDefault();
+                return first is null ? b : b with { Author = first };
+            }
+            catch (InvalidOperationException) { return b; }
+            finally { gate.Release(); }
+        });
+        return await Task.WhenAll(tasks);
     }
 
     public async Task<IReadOnlyList<BranchInfo>> ListLocalBranchesAsync(string clonePath, CancellationToken ct)

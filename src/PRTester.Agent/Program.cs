@@ -2,7 +2,21 @@ using PRTester.Application;
 using PRTester.Infrastructure;
 
 // Raiz = pasta do executável (wwwroot ao lado dele), independente de onde foi iniciado.
-var builder = WebApplication.CreateBuilder(new WebApplicationOptions { Args = args, ContentRootPath = AppContext.BaseDirectory });
+// wwwroot: ao lado do exe (instalado) ou, rodando do código-fonte (bin\Debug), na pasta do projeto.
+static string FindWebRoot()
+{
+    var beside = Path.Combine(AppContext.BaseDirectory, "wwwroot");
+    if (Directory.Exists(beside)) return beside;
+    for (var d = new DirectoryInfo(AppContext.BaseDirectory); d is not null; d = d.Parent)
+    {
+        var cand = Path.Combine(d.FullName, "src", "PRTester.Agent", "wwwroot");
+        if (Directory.Exists(cand)) return cand;
+        cand = Path.Combine(d.FullName, "wwwroot");
+        if (File.Exists(Path.Combine(cand, "index.html"))) return cand;
+    }
+    return beside;
+}
+var builder = WebApplication.CreateBuilder(new WebApplicationOptions { Args = args, ContentRootPath = AppContext.BaseDirectory, WebRootPath = FindWebRoot() });
 builder.WebHost.UseUrls("http://127.0.0.1:5099");
 builder.Services.AddSingleton<ConfigStore>();
 builder.Services.AddSingleton<RepoService>();
@@ -56,7 +70,14 @@ app.UseStaticFiles();
 // Token efêmero (muda a cada início): embutido no index.html servido; o front envia em X-PRTester-Token.
 async Task ServeIndex(HttpContext ctx)
 {
-    var html = await File.ReadAllTextAsync(Path.Combine(app.Environment.WebRootPath, "index.html"));
+    var indexFile = Path.Combine(app.Environment.WebRootPath ?? Path.Combine(AppContext.BaseDirectory, "wwwroot"), "index.html");
+    if (!File.Exists(indexFile))
+    {
+        ctx.Response.StatusCode = StatusCodes.Status500InternalServerError;
+        await ctx.Response.WriteAsync($"Interface não encontrada em {indexFile}. Rode 'npm run build' em web/ ou reinstale o PRTester.");
+        return;
+    }
+    var html = await File.ReadAllTextAsync(indexFile);
     ctx.Response.ContentType = "text/html; charset=utf-8";
     ctx.Response.Headers.CacheControl = "no-store";
     await ctx.Response.WriteAsync(html.Replace("</head>", $"<meta name=\"prtester-token\" content=\"{token}\"></head>"));
@@ -217,7 +238,12 @@ app.MapPost("/api/storage/clean", (StorageService st) =>
 });
 // Parar: encerra apps e apaga só o worktree temporário de merge (se sobrou). O principal fica: rodar de novo é rápido (bin/obj).
 // Atualização: consulta o último release e, com 1 clique, roda o install.ps1 local e encerra o agente.
-app.MapGet("/api/update", async (UpdateService u, bool? force, CancellationToken ct) => Results.Ok(await u.CheckAsync(force == true, ct)));
+app.MapGet("/api/update", async (UpdateService u, IHostEnvironment env, bool? force, CancellationToken ct) =>
+{
+    if (env.IsDevelopment())
+        return Results.Ok(new { current = "dev", available = false, dev = true });
+    return Results.Ok(await u.CheckAsync(force == true, ct));
+});
 app.MapPost("/api/update/apply", async (UpdateService u, IHostApplicationLifetime life, CancellationToken ct) =>
 {
     var info = await u.CheckAsync(true, ct);

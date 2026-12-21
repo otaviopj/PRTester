@@ -41,6 +41,11 @@ Uso diário: atalho **PRTester** na área de trabalho (ver `01-instalacao.md`). 
 9. A versão instalada aparece no rodapé do menu lateral; **Buscar atualização** consulta o GitHub na hora.
 8. Ao abrir a tela, a lista faz fetch sozinha; se o branch escolhido ganhou commits, aparece aviso azul. Botão **Atualizar lista (fetch)** força.
 
+
+**Projetos web:** cada projeto aparece com dois botoes, `HTTP` e `HTTPS`, com o nome do projeto e a URL. O HTTPS usa o certificado de desenvolvimento do IIS Express (confie nele se o navegador avisar); sem ele o projeto sobe so em HTTP.
+
+**Autor do branch:** a lista mostra quem fez o primeiro commit do branch (normalmente quem abriu o PR). **Parar tudo** encerra os aplicativos e mostra a confirmacao na tela.
+
 ## 5. Banco de dados
 - Padrão: o `Conexao.xml` do próprio branch (hoje aponta para o Azure SQL do projeto).
 - WPF: copia o `Conexao.xml` versionado em outro projeto do mesmo branch.

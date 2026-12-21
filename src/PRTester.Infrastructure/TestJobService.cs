@@ -74,12 +74,12 @@ public sealed partial class TestJobService(ConfigStore store, WorktreeService wo
                 var sln = wt + "\\";
 
                 job.Stage = $"Restaurando pacotes ({name})"; job.Percent = step * 100 / total; Line($"> restore {name}");
-                if (await ProcRunner.RunLinesAsync(msbuild, [proj, "/t:Restore", "/p:RestoreRecursive=true", "/p:RestorePackagesConfig=true", $"/p:SolutionDir={sln}", "/v:minimal", "/nologo"], wt, Line, default) != 0)
+                if (await ProcRunner.RunLinesAsync(msbuild, [proj, "/t:Restore", "/p:RestoreRecursive=true", "/p:RestorePackagesConfig=true", $"/p:SolutionDir={sln}", "/v:minimal", "/nologo", MsBuildLocator.VsProp(msbuild)], wt, Line, default) != 0)
                 { job.Results[name] = "error"; throw new InvalidOperationException($"Restore falhou em {name}."); }
                 step++;
 
                 job.Stage = $"Compilando ({name})"; job.Percent = step * 100 / total; Line($"> build {name}");
-                if (await ProcRunner.RunLinesAsync(msbuild, [proj, "/t:Build", "/p:Configuration=Debug", $"/p:SolutionDir={sln}", "/m", "/v:minimal", "/nologo"], wt, Line, default) != 0)
+                if (await ProcRunner.RunLinesAsync(msbuild, [proj, "/t:Build", "/p:Configuration=Debug", $"/p:SolutionDir={sln}", "/m", "/v:minimal", "/nologo", MsBuildLocator.VsProp(msbuild)], wt, Line, default) != 0)
                 { job.Results[name] = "error"; throw new InvalidOperationException($"Build falhou em {name}."); }
                 job.Results[name] = "built"; step++;
             }
@@ -152,8 +152,8 @@ public sealed partial class TestJobService(ConfigStore store, WorktreeService wo
                 if (proj is null) { job.MergeResults[name] = "projeto ausente"; continue; }
                 var sln = wt + "\\";
                 job.Stage = $"Build pós-merge ({name})"; line($"> N3 build pós-merge {name}");
-                var ok = await ProcRunner.RunLinesAsync(msbuild, [proj, "/t:Restore", "/p:RestoreRecursive=true", "/p:RestorePackagesConfig=true", $"/p:SolutionDir={sln}", "/v:minimal", "/nologo"], wt, line, default) == 0
-                      && await ProcRunner.RunLinesAsync(msbuild, [proj, "/t:Build", "/p:Configuration=Debug", $"/p:SolutionDir={sln}", "/m", "/v:minimal", "/nologo"], wt, line, default) == 0;
+                var ok = await ProcRunner.RunLinesAsync(msbuild, [proj, "/t:Restore", "/p:RestoreRecursive=true", "/p:RestorePackagesConfig=true", $"/p:SolutionDir={sln}", "/v:minimal", "/nologo", MsBuildLocator.VsProp(msbuild)], wt, line, default) == 0
+                      && await ProcRunner.RunLinesAsync(msbuild, [proj, "/t:Build", "/p:Configuration=Debug", $"/p:SolutionDir={sln}", "/m", "/v:minimal", "/nologo", MsBuildLocator.VsProp(msbuild)], wt, line, default) == 0;
                 job.MergeResults[name] = ok ? "built" : "error";
             }
         }
