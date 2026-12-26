@@ -3,7 +3,7 @@
 > Manter atualizado (ver `AGENTS.md`).
 
 ## Requisitos
-Windows 10/11, Git 2.40+, Visual Studio 2019/2022 ou Build Tools (MSBuild) e IIS Express. **Não precisa instalar .NET nem Node**: o pacote já vem completo (self-contained).
+Windows 10/11, Git 2.40+, Visual Studio 2019/2022 ou Build Tools (MSBuild) e IIS Express. **O PRTester não precisa de .NET nem Node instalados** (o pacote é self-contained). Para testar projetos .NET moderno é preciso o .NET SDK; o menu **Diagnóstico** mostra o que falta. O passo a passo de uso está no menu **Ajuda** (`02-manual-uso-local.md`).
 
 ## Instalar (tester)
 Abra o PowerShell e rode:

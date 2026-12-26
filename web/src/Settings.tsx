@@ -4,6 +4,7 @@ import { Alert, Badge, Button, Card, Checkbox, FileButton, Group, Select, Stack,
 export type Profile = { id: string; name: string; env: string; instancia: string; banco: string; usuario: string };
 import { call } from './api';
 import { CipherCard, ImportConexao, IntegrationsCard, type RepoRef } from './SettingsExtras';
+import { HelpTip } from './Help';
 type StorageItem = { name: string; path: string; bytes: number; managed: boolean };
 
 export const ENVS = ['Local', 'Teste', 'Homologacao', 'Producao'];
@@ -58,7 +59,7 @@ export default function Settings({ onChanged, repo }: { onChanged: () => void; r
       {msg && <Alert color={msg.ok ? 'teal' : 'red'} withCloseButton onClose={() => setMsg(undefined)}>{msg.text}</Alert>}
 
       <Card withBorder><Stack>
-        <Text size="xs" c="dimmed" tt="uppercase">Bancos (opcional)</Text>
+        <Group gap={4}><Text size="xs" c="dimmed" tt="uppercase">Bancos (opcional)</Text><HelpTip topic="Perfil de banco" /></Group>
         <Text size="sm" c="dimmed">Sem perfil, o app usa o Conexao.xml do próprio branch. A senha é o valor de SenhaDB do Conexao.xml e fica protegida por DPAPI neste usuário do Windows; nunca volta para a tela.</Text>
         {profiles.length > 0 && (
           <Table><Table.Tbody>
@@ -102,7 +103,7 @@ export default function Settings({ onChanged, repo }: { onChanged: () => void; r
       <IntegrationsCard act={act} />
 
       <Card withBorder><Stack>
-        <Text size="xs" c="dimmed" tt="uppercase">Armazenamento · {(total / 1024 / 1024 / 1024).toFixed(1)} GB</Text>
+        <Group gap={4}><Text size="xs" c="dimmed" tt="uppercase">Armazenamento · {(total / 1024 / 1024 / 1024).toFixed(1)} GB</Text><HelpTip topic="Armazenamento" /></Group>
         <Table><Table.Tbody>
           {storage.map((s) => (
             <Table.Tr key={s.path}>
@@ -119,7 +120,7 @@ export default function Settings({ onChanged, repo }: { onChanged: () => void; r
       </Stack></Card>
 
       <Card withBorder><Stack>
-        <Text size="xs" c="dimmed" tt="uppercase">Backup</Text>
+        <Group gap={4}><Text size="xs" c="dimmed" tt="uppercase">Backup</Text><HelpTip topic="Backup" /></Group>
         <Text size="sm" c="dimmed">Salva repositórios, último branch e perfis de banco. As senhas só abrem neste usuário do Windows/PC; em outra máquina, recadastre-as.</Text>
         <Group>
           <Button variant="light" onClick={backup}>Baixar backup</Button>

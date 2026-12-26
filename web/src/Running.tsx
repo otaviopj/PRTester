@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Alert, Anchor, Badge, Button, Card, Group, Stack, Text } from '@mantine/core';
 import { call } from './api';
+import { HelpTip } from './Help';
 
 type Item = { project: string; kind: string; pid: number; url: string | null; repoId: string; service?: string | null };
 
@@ -24,7 +25,7 @@ export default function Running({ refreshKey }: { refreshKey: string }) {
   return (
     <Card withBorder><Stack gap="xs">
       <Group justify="space-between">
-        <Text size="xs" c="dimmed" tt="uppercase">Rodando agora</Text>
+        <Group gap={4}><Text size="xs" c="dimmed" tt="uppercase">Rodando agora</Text><HelpTip topic="Rodando agora" /></Group>
         <Button size="compact-xs" color="red" variant="light" loading={busy === '*'} onClick={() => stop()}>Parar tudo</Button>
       </Group>
       {[...new Set(apps.map((a) => a.repoId))].map((repoId) => (

@@ -4,7 +4,7 @@ $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
 Push-Location $root
 try {
-    Push-Location web; npm ci; npm run build; Pop-Location
+    Push-Location web; npm ci --include=dev; npm run build; Pop-Location
     $dest = Join-Path $env:LOCALAPPDATA 'PRTester\app'
     Get-CimInstance Win32_Process -Filter "Name='PRTester.Agent.exe'" | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }
     dotnet publish src/PRTester.Agent -c Release -o $dest --nologo

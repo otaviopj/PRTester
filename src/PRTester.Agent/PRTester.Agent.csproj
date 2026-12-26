@@ -17,7 +17,7 @@
   </PropertyGroup>
   <Target Name="BuildWebFrontend" BeforeTargets="BeforeBuild" Condition="!Exists('$(MSBuildProjectDirectory)\wwwroot\index.html') And Exists('$(WebDir)\package.json')">
     <Message Importance="high" Text="wwwroot ausente: gerando o front (npm) em $(WebDir)" />
-    <Exec Command="npm ci" WorkingDirectory="$(WebDir)" Condition="!Exists('$(WebDir)\node_modules')" />
+    <Exec Command="npm ci --include=dev" WorkingDirectory="$(WebDir)" Condition="!Exists('$(WebDir)\node_modules')" />
     <Exec Command="npm run build" WorkingDirectory="$(WebDir)" />
   </Target>
 </Project>

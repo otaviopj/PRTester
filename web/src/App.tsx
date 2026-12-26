@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Alert, AppShell, Badge, Button, Card, Chip, Group, Loader, NavLink, Progress, useComputedColorScheme, useMantineColorScheme, SegmentedControl, Select, Stack, Text, TextInput, Title } from '@mantine/core';
-import { IconCheck, IconFlask, IconHistory, IconMoon, IconPlayerPlay, IconSettings, IconStethoscope, IconSun } from '@tabler/icons-react';
+import { IconCheck, IconFlask, IconHelp, IconHistory, IconMoon, IconPlayerPlay, IconSettings, IconStethoscope, IconSun } from '@tabler/icons-react';
 import Settings, { type Profile, envColor } from './Settings';
 import JobPanel, { type Job, type MergeChk } from './JobPanel';
 import Diagnostics, { type Requirement } from './Diagnostics';
 import History from './History';
 import Running from './Running';
+import Help, { HelpTip } from './Help';
 
 type Branch = { name: string; sha: string; lastCommit: string; author: string; isCurrent: boolean; localOnly?: boolean };
 type Repo = { id: string; name: string; url: string; sourcePath: string; mirrorPath: string; projects?: string[] | null };
@@ -102,7 +103,7 @@ export default function App() {
     setCatalog(saved); setProjects((p) => p.filter((x) => saved.includes(x)));
     setConfig((c) => c && { ...c, repos: c.repos.map((r) => r.id === repo.id ? { ...r, projects: saved } : r) });
   });
-  const [view, setView] = useState<'test' | 'history' | 'diagnostics' | 'settings'>('test');
+  const [view, setView] = useState<'test' | 'history' | 'diagnostics' | 'settings' | 'help'>('test');
   const [profiles, setProfiles] = useState<Profile[]>([]);
   const [profileId, setProfileId] = useState<string | null>(null);
   const [confirmProd, setConfirmProd] = useState(false);
@@ -279,6 +280,7 @@ export default function App() {
         <NavLink label="Histórico" leftSection={<IconHistory size={16} />} active={view === 'history'} onClick={() => setView('history')} />
         <NavLink label="Diagnóstico" leftSection={<IconStethoscope size={16} />} active={view === 'diagnostics'} onClick={() => setView('diagnostics')}
           rightSection={missing.length ? <Badge size="xs" color="red">{missing.length}</Badge> : null} />
+        <NavLink label="Ajuda" leftSection={<IconHelp size={16} />} active={view === 'help'} onClick={() => setView('help')} />
         <NavLink label="Ajustes" leftSection={<IconSettings size={16} />} active={view === 'settings'} onClick={() => setView('settings')} />
         <Stack gap={2} mt="auto">
           <Button size="compact-xs" variant="subtle" w="fit-content" leftSection={scheme === 'dark' ? <IconSun size={14} /> : <IconMoon size={14} />} onClick={() => setColorScheme(scheme === 'dark' ? 'light' : 'dark')}>{scheme === 'dark' ? 'Tema claro' : 'Tema escuro'}</Button>
@@ -310,6 +312,7 @@ export default function App() {
           </Alert>
         )}
         {view === 'settings' ? <Settings onChanged={loadProfiles} repo={repo} />
+          : view === 'help' ? <Help />
           : view === 'history' ? <History />
           : view === 'diagnostics' ? <Diagnostics items={requirements} loading={checkingReq} error={reqError} onReload={loadRequirements} /> : (
         <Stack maw={760}>
@@ -323,7 +326,7 @@ export default function App() {
           )}
           <Running refreshKey={`${job?.id}-${job?.state}`} />
           <Card withBorder><Stack>
-            <Text size="xs" c="dimmed" tt="uppercase">1 · Repositório e branches</Text>
+            <Group gap={4}><Text size="xs" c="dimmed" tt="uppercase">1 · Repositório e branches</Text><HelpTip topic="Repositório" /></Group>
             {(config?.repos.length ?? 0) > 0 && (
               <Select label="Repositório" allowDeselect={false} disabled={running || busy} value={repo?.id ?? null} onChange={switchRepo}
                 data={config?.repos.map((r) => ({ value: r.id, label: r.id })) ?? []} />
@@ -372,7 +375,7 @@ export default function App() {
           </Stack></Card>
 
           <Card withBorder><Stack>
-            <Text size="xs" c="dimmed" tt="uppercase">2 · O que testar</Text>
+            <Group gap={4}><Text size="xs" c="dimmed" tt="uppercase">2 · O que testar</Text><HelpTip topic="Branches e merge" /></Group>
             <SegmentedControl value={mode} onChange={setMode} data={[{ value: 'iso', label: 'Somente o branch (isolado)' }, { value: 'mrg', label: 'Isolado + merge com destino' }]} />
             {mode === 'mrg' && !chk && <Text size="xs" c="dimmed">Simulando merge…</Text>}
             {chk && (
@@ -391,7 +394,7 @@ export default function App() {
           </Stack></Card>
 
           <Card withBorder><Stack>
-            <Text size="xs" c="dimmed" tt="uppercase">3 · Projetos (sempre pelo menos 1)</Text>
+            <Group gap={4}><Text size="xs" c="dimmed" tt="uppercase">3 · Projetos (sempre pelo menos 1)</Text><HelpTip topic="Projetos" /></Group>
             {catalog.length === 0 && <Text size="sm" c="dimmed">{discovering ? 'Procurando projetos no branch…' : 'Nenhum projeto na lista. Use "Descobrir projetos" ou informe o nome do .csproj.'}</Text>}
             <Chip.Group multiple value={projects} onChange={onProjects}>
               <Group>{catalog.map((p) => {
@@ -419,14 +422,14 @@ export default function App() {
           </Stack></Card>
 
           <Card withBorder><Stack gap="xs">
-            <Text size="xs" c="dimmed" tt="uppercase">4 · Banco (opcional)</Text>
+            <Group gap={4}><Text size="xs" c="dimmed" tt="uppercase">4 · Banco (opcional)</Text><HelpTip topic="Perfil de banco" /></Group>
             <Select placeholder="Padrão: Conexao.xml do branch" clearable data={profiles.map((p) => ({ value: p.id, label: `${p.name} · ${p.env}` }))} value={profileId} onChange={(v) => { setProfileId(v); setConfirmProd(false); }} />
             {profile && <Badge color={envColor(profile.env)} w="fit-content">{profile.env} · {profile.instancia}/{profile.banco}</Badge>}
             {profile?.env === 'Producao' && <Chip checked={confirmProd} onChange={setConfirmProd} color="red">Confirmo usar o banco de PRODUÇÃO</Chip>}
           </Stack></Card>
 
           {needsService && (
-            <Alert color="orange" title="Windows Service selecionado">
+            <Alert color="orange" title={<Group gap={4}>Windows Service selecionado<HelpTip topic="Windows Service" /></Group>}>
               <Stack gap="xs">
                 <Text size="sm">O PRTester instala um serviço temporário (pede administrador) e o remove ao parar. O serviço executa de verdade o que o código faz (envio de e-mail, gravação em banco) com o Conexao.xml em uso.</Text>
                 <Chip checked={confirmServices} onChange={setConfirmServices} color="orange">Entendi, instalar o serviço temporário</Chip>

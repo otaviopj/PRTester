@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Button, Card, FileButton, Group, PasswordInput, Select, Stack, Text, TextInput } from '@mantine/core';
 import { call } from './api';
+import { HelpTip } from './Help';
 
 export type Act = (fn: () => Promise<string | void>) => Promise<void>;
 export type RepoRef = { id: string };
@@ -41,7 +42,7 @@ export function CipherCard({ repoId, act }: { repoId: string; act: Act }) {
   );
   return (
     <Card withBorder><Stack>
-      <Text size="xs" c="dimmed" tt="uppercase">Cifra de senha do projeto (opcional)</Text>
+      <Group gap={4}><Text size="xs" c="dimmed" tt="uppercase">Cifra de senha do projeto (opcional)</Text><HelpTip topic="Cifra de senha" /></Group>
       <Text size="sm" c="dimmed">Envie a dll que o seu projeto usa para cifrar o SenhaDB e digite a chave. A dll fica só neste PC (não vai para o backup) e a chave é protegida por DPAPI. Vale para o repositório selecionado.</Text>
       <Group>
         <FileButton onChange={upload} accept=".dll">{(p) => <Button variant="light" {...p}>Enviar dll</Button>}</FileButton>
@@ -51,7 +52,7 @@ export function CipherCard({ repoId, act }: { repoId: string; act: Act }) {
         <Select label="Rotina encontrada" allowDeselect={false} value={form.type} data={candidates.map((c) => ({ value: c.type, label: `${c.type} (${c.encryptMethod} / ${c.decryptMethod})` }))}
           onChange={(v) => { const c = candidates.find((x) => x.type === v); if (c) pick(form.library, c); }} />
       )}
-      <PasswordInput label="Chave" placeholder={view?.hasKey ? 'salva (vazio = manter)' : form.keySource ? 'lida do projeto (digite para substituir)' : ''} value={key} onChange={(e) => setKey(e.currentTarget.value)} />
+      <PasswordInput label={<Group gap={4}>Chave<HelpTip topic="Cifra de senha" /></Group>} placeholder={view?.hasKey ? 'salva (vazio = manter)' : form.keySource ? 'lida do projeto (digite para substituir)' : ''} value={key} onChange={(e) => setKey(e.currentTarget.value)} />
       <Button variant="subtle" size="compact-sm" w="fit-content" onClick={() => setAdvanced(!advanced)}>{advanced ? 'Ocultar campos avançados' : 'Campos avançados'}</Button>
       {advanced && (
         <Stack gap="xs">
@@ -77,11 +78,14 @@ export function ImportConexao({ repoId, envs, act }: { repoId: string; envs: str
   const item = selected === null ? undefined : items?.[Number(selected)];
   return (
     <Stack gap="xs">
+      <Group gap={4}>
       <Button variant="light" w="fit-content" onClick={() => act(async () => {
         const list = await call<Found[]>(`/api/conexao?repoId=${encodeURIComponent(repoId)}`);
         setItems(list); setSelected(null);
         return list.length ? `${list.length} conexão(ões) encontrada(s) no seu clone.` : 'Nenhum Conexao.xml no seu clone.';
       })}>Importar de um Conexao.xml do clone</Button>
+      <HelpTip topic="Importar Conexao.xml" />
+      </Group>
       {!!items?.length && (
         <Group align="end">
           <Select style={{ flex: 1 }} label="Conexão" value={selected} onChange={(v) => { setSelected(v); if (v !== null) setName(items[Number(v)].banco); }}
@@ -109,14 +113,14 @@ export function IntegrationsCard({ act }: { act: Act }) {
   const set = (name: keyof typeof form) => (e: React.ChangeEvent<HTMLInputElement>) => setForm({ ...form, [name]: e.currentTarget.value });
   return (
     <Card withBorder><Stack>
-      <Text size="xs" c="dimmed" tt="uppercase">Integrações (opcional)</Text>
+      <Group gap={4}><Text size="xs" c="dimmed" tt="uppercase">Integrações (opcional)</Text><HelpTip topic="Comentar na PR e no Jira" /></Group>
       <Text size="sm" c="dimmed">Para comentar o resultado na PR e na task. Tokens protegidos por DPAPI neste usuário; nunca voltam para a tela nem entram no backup.</Text>
-      <PasswordInput label="Token do GitHub" description="Fine-grained, só no repositório, com Pull requests: leitura e escrita." placeholder={view?.hasGitHubToken ? 'salvo (vazio = manter)' : ''} value={form.gitHubToken} onChange={set('gitHubToken')} />
+      <PasswordInput label={<Group gap={4}>Token do GitHub<HelpTip topic="Token do GitHub" /></Group>} description="Fine-grained, só no repositório, com Pull requests: leitura e escrita." placeholder={view?.hasGitHubToken ? 'salvo (vazio = manter)' : ''} value={form.gitHubToken} onChange={set('gitHubToken')} />
       <Group grow>
-        <TextInput label="Jira Cloud" placeholder="https://suaempresa.atlassian.net" value={form.jiraUrl} onChange={set('jiraUrl')} />
+        <TextInput label={<Group gap={4}>Jira Cloud<HelpTip topic="Jira Cloud" /></Group>} placeholder="https://suaempresa.atlassian.net" value={form.jiraUrl} onChange={set('jiraUrl')} />
         <TextInput label="E-mail do Jira" value={form.jiraEmail} onChange={set('jiraEmail')} />
       </Group>
-      <PasswordInput label="API token do Jira" description="Criado em id.atlassian.com → Security → API tokens." placeholder={view?.hasJiraToken ? 'salvo (vazio = manter)' : ''} value={form.jiraToken} onChange={set('jiraToken')} />
+      <PasswordInput label={<Group gap={4}>API token do Jira<HelpTip topic="Jira Cloud" /></Group>} description="Use o token sem escopos (Create API token)." placeholder={view?.hasJiraToken ? 'salvo (vazio = manter)' : ''} value={form.jiraToken} onChange={set('jiraToken')} />
       <Group>
         <Button onClick={() => act(async () => { apply(await call<Integrations>('/api/integrations', 'POST', form)); return 'Integrações salvas.'; })}>Salvar integrações</Button>
         <Button variant="subtle" color="red" onClick={() => act(async () => { await call('/api/integrations', 'DELETE'); apply({ hasGitHubToken: false, hasJiraToken: false }); return 'Tokens apagados.'; })}>Apagar tokens</Button>

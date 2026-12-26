@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { Alert, Anchor, Button, Checkbox, Group, Stack, Text, Textarea, TextInput } from '@mantine/core';
 import { call } from './api';
+import { HelpTip } from './Help';
 
 type Targets = { pr?: { number: number; title: string; url: string } | null; prError?: string | null; jiraKey?: string | null; jira: boolean; text: string };
 
@@ -33,7 +34,7 @@ export default function Publish({ jobId }: { jobId: string }) {
 
   if (!targets) return (
     <Stack gap={4}>
-      <Button size="xs" variant="light" w="fit-content" loading={busy} onClick={prepare}>Comentar na PR ou no Jira…</Button>
+      <Group gap={4}><Button size="xs" variant="light" w="fit-content" loading={busy} onClick={prepare}>Comentar na PR ou no Jira…</Button><HelpTip topic="Comentar na PR e no Jira" /></Group>
       {error && <Alert color="red">{error}</Alert>}
     </Stack>
   );

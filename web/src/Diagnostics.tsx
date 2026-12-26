@@ -1,6 +1,7 @@
 import { Alert, Anchor, Button, Card, Code, Group, Loader, Stack, Text, Title } from '@mantine/core';
 import { IconAlertTriangle, IconCheck, IconX } from '@tabler/icons-react';
 import { Copy } from './JobPanel';
+import { HelpTip } from './Help';
 
 export type Requirement = { name: string; purpose: string; ok: boolean; required: boolean; detail?: string | null; url?: string | null; command?: string | null };
 
@@ -8,7 +9,7 @@ export default function Diagnostics({ items, loading, error, onReload }: { items
   return (
     <Stack maw={760}>
       <Group justify="space-between">
-        <Title order={4}>Diagnóstico da máquina</Title>
+        <Group gap={4}><Title order={4}>Diagnóstico da máquina</Title><HelpTip topic="Requisitos" /></Group>
         <Button size="xs" variant="light" loading={loading} onClick={onReload}>Verificar de novo</Button>
       </Group>
       <Text size="sm" c="dimmed">O PRTester não instala nada sozinho: use o link ou rode o comando e verifique de novo.</Text>

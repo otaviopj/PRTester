@@ -31,7 +31,7 @@ jobs:
         shell: pwsh
         run: |
           cd web
-          npm ci
+          npm ci --include=dev
           npm run build
 
       - name: Testes

@@ -3,6 +3,7 @@ import { Alert, Anchor, Badge, Button, Card, Code, CopyButton, Group, Progress, 
 import { IconAlertTriangle, IconCheck, IconCircle, IconLoader2, IconX } from '@tabler/icons-react';
 import Publish from './Publish';
 import { call } from './api';
+import { HelpTip } from './Help';
 
 export type MergeChk = { clean: boolean; ahead: number; behind: number; conflicts: { path: string; lastAuthor: string; url?: string | null }[]; details: string; branchUrl?: string | null };
 type App = { project: string; kind: string; pid: number; url: string | null; httpsUrl?: string | null; warning?: string | null };
@@ -84,7 +85,7 @@ export default function JobPanel({ job, target, running }: { job: Job; target: s
     <Card withBorder><Stack gap="xs">
       <Group justify="space-between">
         <Text size="sm" fw={500}>{job.branch} · {job.sha}{job.targetSha ? ` → ${target} · ${job.targetSha}` : ''}</Text>
-        <Badge color={status.color}>{status.label}</Badge>
+        <Group gap={4}><Badge color={status.color}>{status.label}</Badge><HelpTip topic="Executar e acompanhar" /></Group>
       </Group>
       <Group gap="md">
         {job.steps?.map((s) => (

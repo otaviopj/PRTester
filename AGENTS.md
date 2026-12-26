@@ -34,6 +34,7 @@ Mudança sem esses passos = não aceita.
 
 ## 4. Definição de pronto
 - `dotnet build` sem avisos, `dotnet test` verde, `npm run build` ok.
-- `docs/02-manual-uso-local.md` (e `03` se tocar hospedagem) atualizados.
+- `docs/02-manual-uso-local.md` (e `03` se tocar hospedagem) atualizado **em toda mudança**: é o menu Ajuda do app.
+- Campo ou ação que exija configuração ganha um botão **?** (`<HelpTip topic="..." />`) apontando para um título `##` do manual, com passo a passo simples.
 - `decisions.md` atualizado quando houver decisão nova.
 - Marcar no manual o que é **[planejado]** vs implementado; não afirmar o que não foi verificado.
