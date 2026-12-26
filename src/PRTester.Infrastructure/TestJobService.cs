@@ -26,10 +26,29 @@ public sealed class TestJob
     public Dictionary<string, string> MergeResults { get; } = new();
     public string? Report { get; set; }
     public List<string> Errors { get; } = [];
+    public List<TestStep> Steps { get; } = [];
+    public IReadOnlyList<BuildError> Problems { get; set; } = [];
+
+    /// <summary>Conclui a etapa em andamento e inicia a próxima.</summary>
+    public void Begin(string key)
+    {
+        Close("done");
+        var i = Steps.FindIndex(s => s.Key == key);
+        if (i >= 0) Steps[i] = Steps[i] with { Status = "current" };
+    }
+
+    /// <summary>Encerra a etapa em andamento com o status dado.</summary>
+    public void Close(string status)
+    {
+        for (var i = 0; i < Steps.Count; i++)
+            if (Steps[i].Status == "current") Steps[i] = Steps[i] with { Status = status };
+    }
 }
 
+public sealed record TestStep(string Key, string Title, string Status = "todo"); // todo|current|done|error
+
 /// <summary>Fila de testes: 1 por vez (worktree único). Etapas: worktree → restore → build.</summary>
-public sealed partial class TestJobService(ConfigStore store, WorktreeService worktrees, RunService runner, MergeService merges)
+public sealed partial class TestJobService(ConfigStore store, WorktreeService worktrees, RunService runner, MergeService merges, HistoryStore history)
 {
     private readonly ConcurrentDictionary<string, TestJob> _jobs = new();
     private readonly SemaphoreSlim _gate = new(1, 1);
@@ -47,6 +66,8 @@ public sealed partial class TestJobService(ConfigStore store, WorktreeService wo
         var fullSha = await worktrees.ResolveShaAsync(repo.MirrorPath, sha, ct);
 
         var job = new TestJob { Id = Guid.NewGuid().ToString("N"), RepoId = repoId, Branch = branch, Sha = fullSha, Projects = projects, Target = target, Profile = profile };
+        job.Steps.AddRange([new("fetch", "Atualizar"), new("worktree", "Preparar"), new("build", "Compilar"), new("start", "Iniciar")]);
+        if (target is not null) job.Steps.Add(new("merge", "Merge"));
         _jobs[job.Id] = job;
         _ = Task.Run(() => RunAsync(job, repo.MirrorPath));
         return job;
@@ -71,7 +92,9 @@ public sealed partial class TestJobService(ConfigStore store, WorktreeService wo
             // Encerra o teste anterior antes de mexer no worktree: app rodando trava DLL/EXE e o build falha.
             runner.StopAll();
             worktrees.PurgeRuntimeConfig(job.RepoId);
+            job.Begin("fetch");
             await RefreshAsync(job, mirror, Line);
+            job.Begin("worktree");
             job.Stage = "Preparando worktree"; Line($"> worktree em {job.Sha[..8]} ({job.Branch})");
             var wt = await worktrees.EnsureAsync(job.RepoId, mirror, job.Sha, default);
 
@@ -79,6 +102,7 @@ public sealed partial class TestJobService(ConfigStore store, WorktreeService wo
                 ?? throw new InvalidOperationException("MSBuild do Visual Studio não encontrado (vswhere). Instale o VS Build Tools.");
             Line($"> msbuild: {msbuild}");
 
+            job.Begin("build");
             var total = job.Projects.Length * 2; var step = 0;
             foreach (var name in job.Projects)
             {
@@ -95,6 +119,7 @@ public sealed partial class TestJobService(ConfigStore store, WorktreeService wo
                 { job.Results[name] = "error"; throw new InvalidOperationException($"Build falhou em {name}."); }
                 job.Results[name] = "built"; step++;
             }
+            job.Begin("start");
             foreach (var name in job.Projects)
             {
                 job.Stage = $"Iniciando {name}"; Line($"> start {name}");
@@ -103,25 +128,44 @@ public sealed partial class TestJobService(ConfigStore store, WorktreeService wo
                 job.Apps.Add(app); job.Results[name] = app.Warning is null ? "running" : "running-with-error";
                 Line(app.Url is null ? $"> {name} aberto (pid {app.Pid})" : $"> {name} em {app.Url}");
             }
-            if (job.Target is not null) await MergePhaseAsync(job, mirror, msbuild, Line);
+            if (job.Target is not null)
+            {
+                job.Begin("merge");
+                await MergePhaseAsync(job, mirror, msbuild, Line);
+                if (job.Check is { Clean: false } || job.MergeResults.ContainsValue("error")) job.Close("error");
+            }
+            job.Close("done");
             job.Percent = 100;
             job.Stage = job.Apps.Any(a => a.Warning is not null) ? "Rodando, mas há app com erro"
                 : job.Check is { Clean: false } ? "Rodando (merge com conflito)" : "Rodando";
-            Finish(job, "done");
+            await FinishAsync(job, "done");
         }
         catch (Exception e)
         {
             Line("ERRO: " + e.Message); job.Stage = e.Message;
             if (job.Apps.Count < job.Projects.Length) { runner.StopAll(); job.Apps.Clear(); } // não deixa app órfão de um teste que falhou
-            Finish(job, "error");
+            job.Close("error");
+            await FinishAsync(job, "error");
         }
         finally { job.ElapsedSeconds = sw.Elapsed.TotalSeconds; _gate.Release(); }
     }
 
     /// <summary>O relatório precisa existir antes do estado final: a tela para de consultar quando o estado muda.</summary>
-    private void Finish(TestJob job, string state)
+    private async Task FinishAsync(TestJob job, string state)
     {
-        lock (job.Log) job.Report = TestReport.Build(job, state == "error" ? job.Stage : null, store.DataRoot);
+        var failure = state == "error" ? job.Stage : null;
+        var user = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        lock (job.Log)
+        {
+            job.Report = TestReport.Build(job, failure, store.DataRoot);
+            job.Problems = BuildErrors.Parse(job.Errors, s => TestReport.Sanitize(s, job.RepoId, store.DataRoot, user));
+        }
+        try
+        {
+            await history.AddAsync(new HistoryEntry(job.Id, DateTimeOffset.Now, job.RepoId, job.Branch, job.Sha[..8], job.Target,
+                job.Projects, TestReport.Outcome(job, failure), job.ElapsedSeconds, job.Report), default);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { lock (job.Log) job.Log.Add("! histórico não gravado: " + e.Message); }
         job.State = state;
     }
 

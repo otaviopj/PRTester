@@ -1,7 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Alert, AppShell, Badge, Button, Card, Chip, Group, Loader, NavLink, Progress, SegmentedControl, Select, Stack, Text, TextInput, Title } from '@mantine/core';
-import { IconCheck, IconFlask, IconPlayerPlay, IconSettings } from '@tabler/icons-react';
+import { Alert, AppShell, Badge, Button, Card, Chip, Group, Loader, NavLink, Progress, useComputedColorScheme, useMantineColorScheme, SegmentedControl, Select, Stack, Text, TextInput, Title } from '@mantine/core';
+import { IconCheck, IconFlask, IconHistory, IconMoon, IconPlayerPlay, IconSettings, IconStethoscope, IconSun } from '@tabler/icons-react';
 import Settings, { type Profile, envColor } from './Settings';
+import JobPanel, { type Job, type MergeChk } from './JobPanel';
+import Diagnostics, { type Requirement } from './Diagnostics';
+import History from './History';
 
 type Branch = { name: string; sha: string; lastCommit: string; author: string; isCurrent: boolean; localOnly?: boolean };
 type Repo = { id: string; name: string; url: string; sourcePath: string; mirrorPath: string; projects?: string[] | null };
@@ -67,8 +70,19 @@ export default function App() {
     }
     setUpdating(false); setUpdError('A atualização demorou demais. Feche e abra o PRTester; se continuar, rode o instalador de novo.');
   };
-  const [stopping, setStopping] = useState(false);
-  const [stopped, setStopped] = useState(false);
+  const { setColorScheme } = useMantineColorScheme();
+  const scheme = useComputedColorScheme('dark');
+  const [requirements, setRequirements] = useState<Requirement[]>();
+  const [checkingReq, setCheckingReq] = useState(false);
+  const [reqError, setReqError] = useState<string>();
+  const loadRequirements = useCallback(async () => {
+    setCheckingReq(true); setReqError(undefined);
+    try { setRequirements(await api<Requirement[]>('/api/diagnostics')); }
+    catch (e) { setReqError(String((e as Error).message)); }
+    finally { setCheckingReq(false); }
+  }, []);
+  useEffect(() => { loadRequirements(); }, [loadRequirements]);
+  const missing = requirements?.filter((r) => !r.ok && r.required) ?? [];
   useEffect(() => { api<typeof upd>('/api/update').then(setUpd).catch(() => undefined); }, []);
   const [catalog, setCatalog] = useState<string[]>([]);
   const [projects, setProjects] = useState<string[]>([]);
@@ -79,7 +93,7 @@ export default function App() {
     setCatalog(saved); setProjects((p) => p.filter((x) => saved.includes(x)));
     setConfig((c) => c && { ...c, repos: c.repos.map((r) => r.id === repo.id ? { ...r, projects: saved } : r) });
   });
-  const [view, setView] = useState<'test' | 'settings'>('test');
+  const [view, setView] = useState<'test' | 'history' | 'diagnostics' | 'settings'>('test');
   const [profiles, setProfiles] = useState<Profile[]>([]);
   const [profileId, setProfileId] = useState<string | null>(null);
   const [confirmProd, setConfirmProd] = useState(false);
@@ -186,25 +200,23 @@ export default function App() {
     await openRegistered(await api<Repo>('/api/repos', { url, sourcePath: folder }));
   });
 
-  type Job = { id: string; branch: string; sha: string; targetSha?: string; fetchWarning?: string; state: string; stage: string; percent?: number | null; elapsedSeconds: number; results: Record<string, string>; apps?: { project: string; kind: string; pid: number; url: string | null; httpsUrl?: string | null; warning?: string | null }[]; log: string[] };
-  type MergeChk = { clean: boolean; ahead: number; behind: number; conflicts: { path: string; lastAuthor: string; url?: string | null }[]; details: string; branchUrl?: string | null };
   const [chk, setChk] = useState<MergeChk>();
   useEffect(() => {
     setChk(undefined);
     if (mode !== 'mrg' || !repo || !branch || !target) return;
     api<MergeChk>('/api/merge-check', { repoId: repo.id, branch, target }).then(setChk).catch((e) => setError(String(e.message)));
   }, [mode, repo, branch, target]);
-  const [job, setJob] = useState<Job & { check?: MergeChk; mergeResults?: Record<string, string>; report?: string }>();
+  const [job, setJob] = useState<Job>();
   const [runError, setRunError] = useState<string>();
   const [running, setRunning] = useState(false);
   const execute = async () => {
     if (!repo || !branch) return;
-    setRunning(true); setRunError(undefined); setJob(undefined); setStopped(false);
+    setRunning(true); setRunError(undefined); setJob(undefined);
     try {
       const { id } = await api<{ id: string }>('/api/jobs', { repoId: repo.id, branch, projects, target: mode === 'mrg' ? target : undefined, profileId: profileId ?? undefined, confirmProd: profile?.env === 'Producao' ? confirmProd : undefined });
-      let j: NonNullable<typeof job>;
+      let j: Job;
       do {
-        j = await api<NonNullable<typeof job>>(`/api/jobs/${id}`);
+        j = await api<Job>(`/api/jobs/${id}`);
         setJob({ ...j, log: j.log ?? [] });
         if (j.state === 'queued' || j.state === 'running') await new Promise((res) => setTimeout(res, 1000));
       } while (j.state === 'queued' || j.state === 'running');
@@ -221,12 +233,16 @@ export default function App() {
   const hasClone = (resolved?.candidates.length ?? 0) > 0;
 
   return (
-    <AppShell navbar={{ width: 200, breakpoint: 'sm' }} padding="md">
+    <AppShell navbar={{ width: 200, breakpoint: 'xs' }} padding="md">
       <AppShell.Navbar p="sm">
         <Title order={4} mb="md">PR<Text span c="blue" inherit>Tester</Text></Title>
         <NavLink label="Novo teste" leftSection={<IconFlask size={16} />} active={view === 'test'} onClick={() => setView('test')} />
+        <NavLink label="Histórico" leftSection={<IconHistory size={16} />} active={view === 'history'} onClick={() => setView('history')} />
+        <NavLink label="Diagnóstico" leftSection={<IconStethoscope size={16} />} active={view === 'diagnostics'} onClick={() => setView('diagnostics')}
+          rightSection={missing.length ? <Badge size="xs" color="red">{missing.length}</Badge> : null} />
         <NavLink label="Ajustes" leftSection={<IconSettings size={16} />} active={view === 'settings'} onClick={() => setView('settings')} />
         <Stack gap={2} mt="auto">
+          <Button size="compact-xs" variant="subtle" w="fit-content" leftSection={scheme === 'dark' ? <IconSun size={14} /> : <IconMoon size={14} />} onClick={() => setColorScheme(scheme === 'dark' ? 'light' : 'dark')}>{scheme === 'dark' ? 'Tema claro' : 'Tema escuro'}</Button>
           {upd?.dev
             ? <Text size="xs" c="dimmed">Modo desenvolvimento</Text>
             : upd?.releaseBase && upd.current
@@ -254,8 +270,18 @@ export default function App() {
             </Group>
           </Alert>
         )}
-        {view === 'settings' ? <Settings onChanged={loadProfiles} /> : (
+        {view === 'settings' ? <Settings onChanged={loadProfiles} />
+          : view === 'history' ? <History />
+          : view === 'diagnostics' ? <Diagnostics items={requirements} loading={checkingReq} error={reqError} onReload={loadRequirements} /> : (
         <Stack maw={760}>
+          {missing.length > 0 && (
+            <Alert color="red" title="Falta instalar para rodar testes">
+              <Group justify="space-between">
+                <Text size="sm">{missing.map((r) => r.name).join(', ')}</Text>
+                <Button size="xs" variant="light" color="red" onClick={() => setView('diagnostics')}>Ver como instalar</Button>
+              </Group>
+            </Alert>
+          )}
           <Card withBorder><Stack>
             <Text size="xs" c="dimmed" tt="uppercase">1 · Repositório e branches</Text>
             {(config?.repos.length ?? 0) > 0 && (
@@ -348,41 +374,7 @@ export default function App() {
             Executar teste · {projects.length} projeto(s) · {mode === 'iso' ? 'isolado' : 'isolado + pós-merge'}
           </Button>
           {runError && <Alert color="red" title="Não foi possível executar o teste">{runError}</Alert>}
-          {job && (
-            <Card withBorder><Stack gap="xs">
-              <Group justify="space-between">
-                <Text size="sm" fw={500}>{job.branch} · {job.sha}{job.targetSha ? ` → ${target} · ${job.targetSha}` : ''}</Text>
-                <Badge color={job.state === 'error' ? 'red' : job.state === 'done' ? 'teal' : 'blue'}>{job.state}</Badge>
-              </Group>
-              <Progress value={job.percent ?? 100} animated={job.state === 'running'} color={job.state === 'error' ? 'red' : undefined} />
-              <Text size="xs" c="dimmed">{job.stage} · {Math.round(job.elapsedSeconds)}s</Text>
-              {job.fetchWarning && <Alert color="yellow">{job.fetchWarning}</Alert>}
-              {job.apps?.map((a) => (
-                <Group key={a.pid} gap="xs">
-                  <Badge variant="light">{a.project}</Badge>
-                  {a.url ? <>
-                    <Button component="a" href={a.url} target="_blank" size="xs" variant="light">{a.project} · HTTP ({a.url})</Button>
-                    {a.httpsUrl && <Button component="a" href={a.httpsUrl} target="_blank" size="xs" variant="light" color="teal">{a.project} · HTTPS ({a.httpsUrl})</Button>}
-                  </> : <Text size="xs">janela aberta (pid {a.pid})</Text>}
-                  {a.warning && <Text size="xs" c="orange">Atenção: {a.warning}</Text>}
-                </Group>
-              ))}
-              {!running && !!job.apps?.length && (stopped
-                ? <Alert color="teal" py={4}>Tudo parado: aplicativos encerrados.</Alert>
-                : <Button size="xs" color="red" variant="light" w="fit-content" loading={stopping} onClick={async () => {
-                    setStopping(true);
-                    try { await fetch('/api/stop', { method: 'POST' }); setStopped(true); } finally { setStopping(false); }
-                  }}>Parar tudo (encerrar aplicativos)</Button>)}
-              {job.report && (
-                <Stack gap={4}>
-                  <Text size="xs" c="dimmed">Relatório do teste (revise, copie e envie ao dev):</Text>
-                  <Text component="pre" size="xs" ff="monospace" style={{ whiteSpace: 'pre-wrap', margin: 0 }}>{job.report}</Text>
-                  <Button size="xs" variant="light" w="fit-content" onClick={() => navigator.clipboard.writeText(job.report ?? '')}>Copiar</Button>
-                </Stack>
-              )}
-              <Text component="pre" size="xs" ff="monospace" mah={240} style={{ overflow: 'auto', margin: 0 }}>{job.log.join('\n')}</Text>
-            </Stack></Card>
-          )}
+          {job && <JobPanel key={job.id} job={job} target={target} running={running} />}
           {config && !repo && <Text size="sm" c="dimmed">Cole o link do repositório e clique em Localizar.</Text>}
         </Stack>
         )}

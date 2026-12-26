@@ -27,6 +27,8 @@ builder.Services.AddSingleton<MergeService>();
 builder.Services.AddSingleton<StorageService>();
 builder.Services.AddSingleton<ProfileStore>();
 builder.Services.AddSingleton<TestJobService>();
+builder.Services.AddSingleton<HistoryStore>();
+builder.Services.AddSingleton<RequirementsService>();
 builder.Services.AddSingleton<UpdateService>();
 builder.Services.AddSingleton<IGitService, GitService>();
 var app = builder.Build();
@@ -213,8 +215,11 @@ app.MapGet("/api/jobs/{id}", (string id, TestJobService jobs) =>
 {
     if (jobs.Get(id) is not { } j) return Results.NotFound();
     string[] tail; lock (j.Log) tail = [.. j.Log.TakeLast(200)];
-    return Results.Ok(new { j.Id, j.Branch, Sha = j.Sha[..8], TargetSha = j.TargetSha?[..8], j.FetchWarning, j.State, j.Stage, j.Percent, j.ElapsedSeconds, j.Results, j.Apps, j.Check, j.MergeResults, j.Report, log = tail });
+    return Results.Ok(new { j.Id, j.Branch, Sha = j.Sha[..8], TargetSha = j.TargetSha?[..8], j.FetchWarning, j.State, j.Stage, j.Percent, j.ElapsedSeconds, j.Results, j.Apps, j.Check, j.MergeResults, j.Report, j.Steps, j.Problems, log = tail });
 });
+
+app.MapGet("/api/diagnostics", async (RequirementsService r, CancellationToken ct) => Results.Ok(await r.CheckAsync(ct)));
+app.MapGet("/api/history", async (HistoryStore h, CancellationToken ct) => Results.Ok(await h.ListAsync(ct)));
 
 // N1: simula merge sem build (rápido). Branches só locais não existem no espelho.
 app.MapPost("/api/merge-check", async (MergeRequest req, ConfigStore s, MergeService merge, CancellationToken ct) =>

@@ -52,6 +52,14 @@ Uso diário: atalho **PRTester** na área de trabalho (ver `01-instalacao.md`). 
 
 **Autor do branch:** a lista mostra quem fez o primeiro commit do branch (normalmente quem abriu o PR). **Parar tudo** encerra os aplicativos e mostra a confirmacao na tela.
 
+## 4.1 Acompanhar o resultado
+- **Etapas:** Atualizar → Preparar → Compilar → Iniciar (→ Merge). A etapa que falhou fica marcada.
+- **Abas:** *Resumo* (resultado por projeto, abrir app, Parar tudo), *Erros*, *Log* e *Relatório*.
+- **Erros:** resumidos por código, com arquivo e linha, sem repetição (até 30 linhas de erro por teste). Amarelo = falta algo na máquina ou no ambiente (com orientação e, quando há, link e comando); vermelho = erro de build. A classificação cobre os códigos mais comuns; na dúvida, confira o log.
+- **Histórico** (menu lateral): os últimos 50 testes, com o relatório de cada um. Fica em `%LOCALAPPDATA%\PRTester\history.json` e não entra no backup.
+- **Diagnóstico** (menu lateral): confere Git, MSBuild, ferramentas web, Developer Pack do .NET Framework, IIS Express, .NET SDK e disco, com link de download ou comando `winget`. O PRTester não instala nada sozinho. Falta de item obrigatório aparece na tela de novo teste.
+- **Tema:** claro ou escuro, no rodapé do menu; o padrão é escuro.
+
 ## 5. Banco de dados
 - Padrão: o `Conexao.xml` do próprio branch (hoje aponta para o Azure SQL do projeto).
 - WPF: copia o `Conexao.xml` versionado em outro projeto do mesmo branch.
@@ -64,6 +72,7 @@ Uso diário: atalho **PRTester** na área de trabalho (ver `01-instalacao.md`). 
 | Caminho | Conteúdo | Pode apagar? |
 |---|---|---|
 | `%LOCALAPPDATA%\PRTester\config.json` | repositórios, último branch | sim (perde preferências) |
+| `%LOCALAPPDATA%\PRTester\history.json` | últimos 50 testes e relatórios | sim (perde o histórico) |
 | `%LOCALAPPDATA%\PRTester\repos\` | espelhos | sim (recriado) |
 | `%LOCALAPPDATA%\PRTester\work\` | worktree de build (~2,3 GB) | sim, com nada rodando |
 

@@ -17,10 +17,7 @@ public static partial class TestReport
         if (m?.BranchUrl is not null) sb.AppendLine($"- Branch: {m.BranchUrl}");
         sb.AppendLine($"- Commit testado: `{Short(job.Sha)}`" + (job.TargetSha is { } t ? $" · `{job.Target}` @ `{Short(t)}`" : ""));
         if (job.FetchWarning is not null) sb.AppendLine($"- ⚠ {job.FetchWarning}");
-        var overall = failure is not null ? "FALHOU"
-            : job.MergeResults.ContainsValue("error") ? "branch subiu, mas o build pós-merge FALHOU"
-            : job.Apps.Any(a => a.Warning is not null) ? "subiu com erro" : "subiu";
-        sb.AppendLine($"- Resultado: **{overall}**");
+        sb.AppendLine($"- Resultado: **{Outcome(job, failure)}**");
         if (failure is not null) sb.AppendLine($"- Motivo: {failure}");
         if (job.Profile is { } p) sb.AppendLine($"- Perfil de banco: {p.Name} ({p.Env})");
         foreach (var name in job.Projects)
@@ -57,6 +54,10 @@ public static partial class TestReport
         }
         return Sanitize(sb.ToString(), job.RepoId, dataRoot, Environment.GetFolderPath(Environment.SpecialFolder.UserProfile));
     }
+
+    public static string Outcome(TestJob job, string? failure) => failure is not null ? "FALHOU"
+        : job.MergeResults.ContainsValue("error") ? "branch subiu, mas o build pós-merge FALHOU"
+        : job.Apps.Any(a => a.Warning is not null) ? "subiu com erro" : "subiu";
 
     /// <summary>Caminhos do worktree viram relativos; perfil do Windows e credenciais em URL são ocultados.</summary>
     public static string Sanitize(string text, string repoId, string dataRoot, string userProfile)
