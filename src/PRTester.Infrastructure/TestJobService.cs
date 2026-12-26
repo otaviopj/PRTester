@@ -28,6 +28,7 @@ public sealed class TestJob
     public List<string> Errors { get; } = [];
     public List<TestStep> Steps { get; } = [];
     public CancellationTokenSource Cancellation { get; } = new();
+    public bool AllowServices { get; init; }
     public string? Baseline { get; set; } // erro de build comparado com o destino
     public Dictionary<string, TestSummary> Tests { get; } = new(); // projeto de teste -> resultado
     public IReadOnlyList<BuildError> Problems { get; set; } = [];
@@ -50,7 +51,7 @@ public sealed class TestJob
 
 public sealed record TestStep(string Key, string Title, string Status = "todo"); // todo|current|done|error
 
-/// <summary>Fila de testes: 1 por vez (worktree único). Etapas: worktree → restore → build.</summary>
+/// <summary>Fila de compilação: 1 por vez; apps de repositórios diferentes seguem rodando. Etapas: worktree → restore → build.</summary>
 public sealed partial class TestJobService(ConfigStore store, WorktreeService worktrees, RunService runner, MergeService merges, HistoryStore history)
 {
     private readonly ConcurrentDictionary<string, TestJob> _jobs = new();
@@ -67,7 +68,7 @@ public sealed partial class TestJobService(ConfigStore store, WorktreeService wo
         return true;
     }
 
-    public async Task<TestJob> StartAsync(string repoId, string branch, string sha, string[] projects, string? target, DbProfile? profile, CancellationToken ct)
+    public async Task<TestJob> StartAsync(string repoId, string branch, string sha, string[] projects, string? target, DbProfile? profile, CancellationToken ct, bool allowServices = false)
     {
         var cfg = await store.LoadAsync(ct);
         var repo = cfg.Repos.FirstOrDefault(r => r.Id == repoId) ?? throw new InvalidOperationException("Repositório não cadastrado.");
@@ -75,7 +76,7 @@ public sealed partial class TestJobService(ConfigStore store, WorktreeService wo
         if (projects.Any(p => !ProjectName().IsMatch(p))) throw new InvalidOperationException("Nome de projeto inválido.");
         var fullSha = await worktrees.ResolveShaAsync(repo.MirrorPath, sha, ct);
 
-        var job = new TestJob { Id = Guid.NewGuid().ToString("N"), RepoId = repoId, Branch = branch, Sha = fullSha, Projects = projects, Target = target, Profile = profile };
+        var job = new TestJob { Id = Guid.NewGuid().ToString("N"), RepoId = repoId, Branch = branch, Sha = fullSha, Projects = projects, Target = target, Profile = profile, AllowServices = allowServices };
         job.Steps.AddRange([new("fetch", "Atualizar"), new("worktree", "Preparar"), new("build", "Compilar"), new("start", "Iniciar")]);
         if (target is not null) job.Steps.Add(new("merge", "Merge"));
         _jobs[job.Id] = job;
@@ -102,7 +103,8 @@ public sealed partial class TestJobService(ConfigStore store, WorktreeService wo
         {
             job.State = "running";
             // Encerra o teste anterior antes de mexer no worktree: app rodando trava DLL/EXE e o build falha.
-            runner.StopAll();
+            // Só o mesmo repositório é encerrado: apps de outros continuam rodando.
+            await runner.StopAsync(job.RepoId, ct);
             worktrees.PurgeRuntimeConfig(job.RepoId);
             job.Begin("fetch");
             await RefreshAsync(job, mirror, Line);
@@ -114,6 +116,8 @@ public sealed partial class TestJobService(ConfigStore store, WorktreeService wo
             var builder = new ProjectBuilder(wt, Line, ct);
             var projects = job.Projects.Select(name => ProjectInspector.Read(WorktreeService.FindProject(wt, name)
                 ?? throw new InvalidOperationException($"Projeto {name}.csproj não encontrado neste branch."))).ToList();
+            if (!job.AllowServices && projects.Any(p => p.Kind == "service"))
+                throw new InvalidOperationException("Há Windows Service na seleção: marque a confirmação de instalação do serviço.");
             var tests = projects.Where(p => p.Kind == "test").ToList();
             var apps = projects.Where(p => p.Kind is not ("test" or "library" or "mobile")).ToList();
             if (tests.Count > 0) job.Steps.Insert(job.Steps.FindIndex(s => s.Key == "start"), new("test", "Testar"));
@@ -146,11 +150,11 @@ public sealed partial class TestJobService(ConfigStore store, WorktreeService wo
             foreach (var p in apps)
             {
                 job.Stage = $"Iniciando {p.Name}"; Line($"> start {p.Name}");
-                var app = await runner.StartAsync(wt, p, () => builder.TargetPathAsync(p), Line, ct, job.Profile);
+                var app = await runner.StartAsync(job.RepoId, wt, p, () => builder.TargetPathAsync(p), Line, ct, job.Profile);
                 if (app.Kind != "finished") job.Apps.Add(app);
                 job.Results[p.Name] = app.Warning is not null ? "running-with-error" : app.Kind == "finished" ? "executed" : "running";
                 if (app.Kind == "finished" && app.Warning is not null) job.Apps.Add(app);
-                Line(app.Url is not null ? $"> {p.Name} em {app.Url}" : app.Kind == "finished" ? $"> {p.Name} terminou" : $"> {p.Name} aberto (pid {app.Pid})");
+                Line(app.Url is not null ? $"> {p.Name} em {app.Url}" : app.Kind == "finished" ? $"> {p.Name} terminou" : app.Service is not null ? $"> {p.Name} instalado como {app.Service}" : $"> {p.Name} aberto (pid {app.Pid})");
             }
             if (job.Target is not null)
             {
@@ -172,7 +176,11 @@ public sealed partial class TestJobService(ConfigStore store, WorktreeService wo
             if (!ct.IsCancellationRequested && job.Target is not null && job.Results.ContainsValue("error"))
                 await CompareWithTargetAsync(job, mirror, Line, ct);
             job.Stage = ct.IsCancellationRequested ? "Cancelado pelo usuário" : e.Message;
-            if (job.State == "running") { runner.StopAll(); job.Apps.Clear(); } // não deixa app órfão de um teste que falhou
+            if (job.State == "running") {
+                try { await runner.StopAsync(job.RepoId, default); }
+                catch (InvalidOperationException x) { Line("! " + x.Message); }
+                job.Apps.Clear();
+            } // não deixa app órfão de um teste que falhou
             job.Close("error");
             await FinishAsync(job, "error");
         }

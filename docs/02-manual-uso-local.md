@@ -30,17 +30,17 @@ Uso diário: atalho **PRTester** na área de trabalho (ver `01-instalacao.md`). 
    Sem clone → **Baixar nesta pasta** (sugestão `Documents\Repos\<projeto>`, ou `<dono>-<projeto>` se a pasta já estiver ocupada; barra de progresso real; exige 3 GB livres).
 3. O PRTester cria um espelho em `%LOCALAPPDATA%\PRTester\repos\` (só leitura sobre o seu clone).
 
-4. **Vários repositórios:** cadastre quantos quiser e alterne no campo **Repositório**. Cada um tem sua própria lista de projetos, espelho e pasta de trabalho. Repositórios de donos diferentes com o mesmo nome não se misturam. Ainda é **um teste por vez**: executar em outro repositório encerra o anterior (execução simultânea **[planejado]**).
+4. **Vários repositórios:** cadastre quantos quiser e alterne no campo **Repositório**. Cada um tem sua própria lista de projetos, espelho e pasta de trabalho. Repositórios de donos diferentes com o mesmo nome não se misturam. Apps de **repositórios diferentes rodam ao mesmo tempo**; a compilação é uma por vez. O quadro **Rodando agora** mostra tudo que está no ar, com Parar por repositório e Parar tudo. Dois branches do mesmo repositório não rodam juntos.
 
 ## 4. Testar uma demanda
 1. **Branch a testar**: lista do mais recente para o mais antigo; digite para buscar. `[só local]` = existe só no seu clone.
 2. **Branch destino do merge** (padrão `develop`) e modo **Isolado + merge**: ao escolher, o PRTester simula o merge (N1, instantâneo) e mostra "Merge limpo" ou os arquivos em conflito com o último autor. Ao executar, o branch roda isolado e, se o merge for limpo, o resultado do merge é montado num worktree temporário e **compilado** (N2/N3); o temporário é apagado ao fim. Um **relatório** copiável aparece no painel. Limites: branch só local não simula (faça push); o app pós-merge ainda não é executado, só compilado **[planejado]**.
 3. **Projetos**: marque 1 ou mais (sempre ≥ 1).
 3.1. **Descobrir projetos:** o PRTester lê os `.csproj` do branch. Com a lista vazia, preenche sozinho; com lista montada, sugere os que faltam. Bibliotecas e projetos mobile não entram. Branch só local não é lido.
-3.2. **O que acontece com cada tipo:** web .NET Framework → IIS Express; ASP.NET Core → `dotnet` em porta local (só HTTP); desktop (WPF/WinForms) → abre a janela; console/worker → saída no log, e código de saída diferente de zero é erro; projeto de testes → roda os testes e lista os que falharam. .NET moderno usa `dotnet build`; .NET Framework usa o MSBuild do Visual Studio. Windows Service ainda não é instalado nem iniciado como serviço **[planejado]**.
+3.2. **O que acontece com cada tipo:** web .NET Framework → IIS Express; ASP.NET Core → `dotnet` em porta local (só HTTP); desktop (WPF/WinForms) → abre a janela; console/worker → saída no log, e código de saída diferente de zero é erro; projeto de testes → roda os testes e lista os que falharam. .NET moderno usa `dotnet build`; .NET Framework usa o MSBuild do Visual Studio. Worker .NET moderno (mesmo com suporte a Windows Service) roda como console.
 4. **Executar teste**. Etapas: worktree → restore → build → iniciar.
 5. Web: botão **Abrir http://localhost:5xxxx/** (porta livre 51000–51999). WPF: a janela abre sozinha.
-6. **Parar tudo** encerra os apps. Novo teste também encerra o anterior, **antes** de compilar (app aberto travaria os arquivos). Se o teste falhar no meio, os apps que ele já tinha aberto são encerrados. Mantém a pasta de trabalho principal (bin/obj), então rodar de novo é rápido; só apaga o worktree temporário de merge, se tiver sobrado. Para liberar espaço use Ajustes → Armazenamento.
+6. **Parar** encerra os apps. Novo teste também encerra o anterior do mesmo repositório, **antes** de compilar (app aberto travaria os arquivos). Se o teste falhar no meio, os apps que ele já tinha aberto são encerrados. Mantém a pasta de trabalho principal (bin/obj), então rodar de novo é rápido; só apaga o worktree temporário de merge, se tiver sobrado. Para liberar espaço use Ajustes → Armazenamento.
 7. Todo teste faz **fetch** antes: usa o commit mais recente do branch e do destino. Os dois SHAs aparecem no card e no relatório. Sem rede, segue com aviso "pode estar desatualizado".
 9. A versão instalada aparece no rodapé do menu lateral; **Buscar atualização** consulta o GitHub na hora.
 8. Ao abrir a tela, a lista faz fetch sozinha; se o branch escolhido ganhou commits, aparece aviso azul. Botão **Atualizar lista (fetch)** força.
@@ -68,6 +68,8 @@ Uso diário: atalho **PRTester** na área de trabalho (ver `01-instalacao.md`). 
 3. Marque a PR aberta do branch e/ou a task (chave lida do nome do branch, editável) e clique **Enviar comentário**. Nada é enviado sem esse clique.
 
 Limites: só github.com e Jira Cloud; anexos (prints) não são enviados.
+
+**Windows Service (.NET Framework):** marque a confirmação na tela; o PRTester pede administrador (UAC), instala um serviço temporário `PRTester_*` sob a conta LocalService, inicia e remove ao parar (novo pedido de administrador). O serviço **executa de verdade** suas rotinas com o banco do `Conexao.xml`. Como LocalService, a autenticação integrada do Windows no SQL não vale: use usuário e senha. Se sobrar um serviço (agente fechado sem Parar), o quadro Rodando agora avisa.
 
 **Cancelar teste:** botão durante a execução. **Comparação com o destino:** se o build falhar e houver branch destino, o PRTester compila o mesmo projeto no destino e informa se o erro já existia.
 

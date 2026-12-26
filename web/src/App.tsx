@@ -5,6 +5,7 @@ import Settings, { type Profile, envColor } from './Settings';
 import JobPanel, { type Job, type MergeChk } from './JobPanel';
 import Diagnostics, { type Requirement } from './Diagnostics';
 import History from './History';
+import Running from './Running';
 
 type Branch = { name: string; sha: string; lastCommit: string; author: string; isCurrent: boolean; localOnly?: boolean };
 type Repo = { id: string; name: string; url: string; sourcePath: string; mirrorPath: string; projects?: string[] | null };
@@ -91,7 +92,9 @@ export default function App() {
   const [found, setFound] = useState<Found[]>([]);
   const [discovering, setDiscovering] = useState(false);
   const [discoverNote, setDiscoverNote] = useState<string>();
-  const kindText: Record<string, string> = { web: 'web', desktop: 'desktop', console: 'console', worker: 'worker', library: 'biblioteca', test: 'testes', mobile: 'mobile' };
+  const kindText: Record<string, string> = { web: 'web', desktop: 'desktop', console: 'console', worker: 'worker', library: 'biblioteca', test: 'testes', mobile: 'mobile', service: 'serviço Windows' };
+  const [confirmServices, setConfirmServices] = useState(false);
+  const [showSuggestions, setShowSuggestions] = useState(false);
   const usable = (list: Found[]) => [...new Set(list.filter((p) => p.kind !== 'library' && p.kind !== 'mobile' && /^[A-Za-z0-9._][A-Za-z0-9._ -]*$/.test(p.name)).map((p) => p.name))];
   const saveCatalog = (list: string[]) => run(async () => {
     if (!repo) return;
@@ -220,7 +223,7 @@ export default function App() {
     if (!repo || !branch) return;
     setRunning(true); setJobId(undefined); setRunError(undefined); setJob(undefined);
     try {
-      const { id } = await api<{ id: string }>('/api/jobs', { repoId: repo.id, branch, projects, target: mode === 'mrg' ? target : undefined, profileId: profileId ?? undefined, confirmProd: profile?.env === 'Producao' ? confirmProd : undefined });
+      const { id } = await api<{ id: string }>('/api/jobs', { repoId: repo.id, branch, projects, target: mode === 'mrg' ? target : undefined, profileId: profileId ?? undefined, confirmProd: profile?.env === 'Producao' ? confirmProd : undefined, confirmServices: needsService ? confirmServices : undefined });
       let j: Job;
       setJobId(id);
       do {
@@ -254,7 +257,8 @@ export default function App() {
   }, []);
   // Repositório sem lista: descobre sozinho.
   useEffect(() => {
-    if (repo && branch && catalog.length === 0 && !branches.find((b) => b.name === branch)?.localOnly) discover(repo, branch, []);
+    setShowSuggestions(false); setConfirmServices(false);
+    if (repo && branch && !branches.find((b) => b.name === branch)?.localOnly) discover(repo, branch, catalog);
     // roda quando o repositório ou o branch mudam
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [repoId, branch]);
@@ -263,6 +267,7 @@ export default function App() {
     value: b.name,
     label: `${b.name}${b.isCurrent ? '  (em uso no seu clone)' : ''}${b.localOnly ? '  [só local]' : ''} · ${new Date(b.lastCommit).toLocaleDateString('pt-BR')} · ${b.author} · ${b.sha}`,
   })), [branches]);
+  const needsService = projects.some((p) => found.find((f) => f.name === p)?.kind === 'service') || !!runError?.includes('Windows Service');
   const onProjects = (v: string[]) => v.length > 0 && setProjects(v);
   const hasClone = (resolved?.candidates.length ?? 0) > 0;
 
@@ -316,6 +321,7 @@ export default function App() {
               </Group>
             </Alert>
           )}
+          <Running refreshKey={`${job?.id}-${job?.state}`} />
           <Card withBorder><Stack>
             <Text size="xs" c="dimmed" tt="uppercase">1 · Repositório e branches</Text>
             {(config?.repos.length ?? 0) > 0 && (
@@ -394,10 +400,10 @@ export default function App() {
               })}</Group>
             </Chip.Group>
             <Group gap="xs">
-              <Button size="xs" variant="light" loading={discovering} disabled={!repo || !branch} onClick={() => repo && branch && discover(repo, branch, catalog)}>Descobrir projetos do branch</Button>
-              {discoverNote && <Text size="xs" c="dimmed">{discoverNote}</Text>}
+              <Button size="xs" variant="light" loading={discovering} disabled={!repo || !branch} onClick={() => { setShowSuggestions(true); if (repo && branch) discover(repo, branch, catalog); }}>Descobrir projetos do branch</Button>
+              {(showSuggestions || catalog.length === 0) && discoverNote && <Text size="xs" c="dimmed">{discoverNote}</Text>}
             </Group>
-            {catalog.length > 0 && usable(found).some((n) => !catalog.includes(n)) && (
+            {showSuggestions && catalog.length > 0 && usable(found).some((n) => !catalog.includes(n)) && (
               <Group gap={6}>
                 {usable(found).filter((n) => !catalog.includes(n)).map((n) => (
                   <Button key={n} size="compact-xs" variant="default" onClick={() => saveCatalog([...catalog, n])}>+ {n} · {kindText[found.find((f) => f.name === n)!.kind]}</Button>
@@ -419,7 +425,15 @@ export default function App() {
             {profile?.env === 'Producao' && <Chip checked={confirmProd} onChange={setConfirmProd} color="red">Confirmo usar o banco de PRODUÇÃO</Chip>}
           </Stack></Card>
 
-          <Button size="md" leftSection={<IconPlayerPlay size={18} />} disabled={!branch || !repo || projects.length === 0 || (profile?.env === 'Producao' && !confirmProd)} loading={running} onClick={execute}>
+          {needsService && (
+            <Alert color="orange" title="Windows Service selecionado">
+              <Stack gap="xs">
+                <Text size="sm">O PRTester instala um serviço temporário (pede administrador) e o remove ao parar. O serviço executa de verdade o que o código faz (envio de e-mail, gravação em banco) com o Conexao.xml em uso.</Text>
+                <Chip checked={confirmServices} onChange={setConfirmServices} color="orange">Entendi, instalar o serviço temporário</Chip>
+              </Stack>
+            </Alert>
+          )}
+          <Button size="md" leftSection={<IconPlayerPlay size={18} />} disabled={!branch || !repo || projects.length === 0 || (needsService && !confirmServices) || (profile?.env === 'Producao' && !confirmProd)} loading={running} onClick={execute}>
             Executar teste · {projects.length} projeto(s) · {mode === 'iso' ? 'isolado' : 'isolado + pós-merge'}
           </Button>
           {running && jobId && <Button size="xs" color="red" variant="outline" w="fit-content" onClick={() => fetch(`/api/jobs/${jobId}/cancel`, { method: 'POST' })}>Cancelar teste</Button>}

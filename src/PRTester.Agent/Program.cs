@@ -222,7 +222,7 @@ app.MapPost("/api/jobs", async (JobRequest req, ConfigStore s, IGitService git, 
             if (profile.Env == "Producao" && req.ConfirmProd != true)
                 return Results.BadRequest(new { error = "Perfil de PRODUÇÃO exige confirmação explícita." });
         }
-        var job = await jobs.StartAsync(repo.Id, b.Name, b.Sha, req.Projects, target, profile, ct);
+        var job = await jobs.StartAsync(repo.Id, b.Name, b.Sha, req.Projects, target, profile, ct, req.ConfirmServices == true);
         await s.UpdateAsync(c => c with { LastBranch = b.Name, LastRepoId = repo.Id }, ct);
         return Results.Ok(new { id = job.Id });
     }
@@ -232,7 +232,7 @@ app.MapGet("/api/jobs/{id}", (string id, TestJobService jobs) =>
 {
     if (jobs.Get(id) is not { } j) return Results.NotFound();
     string[] tail; lock (j.Log) tail = [.. j.Log.TakeLast(200)];
-    return Results.Ok(new { j.Id, j.Branch, Sha = j.Sha[..8], TargetSha = j.TargetSha?[..8], j.FetchWarning, j.State, j.Stage, j.Percent, j.ElapsedSeconds, j.Results, j.Apps, j.Check, j.MergeResults, j.Report, j.Steps, j.Problems, j.Tests, j.Baseline, log = tail });
+    return Results.Ok(new { j.Id, j.Branch, Sha = j.Sha[..8], TargetSha = j.TargetSha?[..8], j.FetchWarning, j.State, j.Stage, j.Percent, j.ElapsedSeconds, j.Results, j.Apps, j.Check, j.MergeResults, j.Report, j.Steps, j.Problems, j.Tests, j.Baseline, j.RepoId, log = tail });
 });
 
 app.MapGet("/api/diagnostics", async (RequirementsService r, CancellationToken ct) => Results.Ok(await r.CheckAsync(ct)));
@@ -362,18 +362,26 @@ app.MapPost("/api/projects", async (ProjectsRequest req, ConfigStore s, Cancella
     await s.UpdateAsync(c => c with { Repos = [.. c.Repos.Select(r => r.Id == req.RepoId ? r with { Projects = names } : r)] }, ct);
     return Results.Ok(names);
 });
-app.MapPost("/api/stop", async (RunService run, TestJobService jobs, WorktreeService wt, ConfigStore s, CancellationToken ct) =>
+app.MapPost("/api/stop", async (string? repoId, RunService run, TestJobService jobs, WorktreeService wt, ConfigStore s, CancellationToken ct) =>
 {
-    run.StopAll();
+    var repos = (await s.LoadAsync(ct)).Repos.Where(r => repoId is null || r.Id == repoId).ToList();
+    if (repoId is not null && repos.Count == 0) return Results.NotFound(new { error = "Repositório não cadastrado." });
+    try { await run.StopAsync(repoId, ct); }
+    catch (InvalidOperationException e) { return Results.BadRequest(new { error = e.Message }); }
     if (!jobs.IsBusy)
-        foreach (var r in (await s.LoadAsync(ct)).Repos)
+        foreach (var r in repos)
         {
             wt.PurgeRuntimeConfig(r.Id);
             await wt.RemoveAsync(r.Id + "-merge", r.MirrorPath, ct);
         }
     return Results.Ok();
 });
-
+// O que está no ar (de todos os repositórios) e serviços temporários que sobraram.
+app.MapGet("/api/running", (RunService run) =>
+{
+    var apps = run.List();
+    return Results.Ok(new { apps, leftovers = WindowsServices.Installed().Where(n => apps.All(a => a.Service != n)) });
+});
 app.MapFallback(ServeIndex);
 app.Run();
 
@@ -381,7 +389,7 @@ internal sealed record UrlRequest(string Url);
 internal sealed record CipherRequest(string RepoId, CipherConfig? Config);
 internal sealed record ImportRequest(string RepoId, string File, int Index, string Name, string Env);
 internal sealed record PublishRequest(string Text, int? PrNumber, string? JiraKey);
-internal sealed record JobRequest(string RepoId, string Branch, string[] Projects, string? Target = null, string? ProfileId = null, bool? ConfirmProd = null);
+internal sealed record JobRequest(string RepoId, string Branch, string[] Projects, string? Target = null, string? ProfileId = null, bool? ConfirmProd = null, bool? ConfirmServices = null);
 internal sealed record ProjectsRequest(string RepoId, string[] Projects);
 internal sealed record RefreshRequest(string RepoId);
 internal sealed record MergeRequest(string RepoId, string Branch, string Target);

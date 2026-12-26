@@ -3,7 +3,7 @@ using System.Xml.Linq;
 
 namespace PRTester.Infrastructure;
 
-/// <summary>Kind: web|desktop|console|worker|library|test|mobile (mobile só compila). SdkStyle + Modern decidem entre "dotnet" e o MSBuild do Visual Studio.</summary>
+/// <summary>Kind: web|desktop|console|worker|service|library|test|mobile (mobile só compila). SdkStyle + Modern decidem entre "dotnet" e o MSBuild do Visual Studio.</summary>
 public sealed record ProjectInfo(string Name, string Path, string Kind, bool SdkStyle, bool Modern, string? Framework)
 {
     /// <summary>Projeto .NET moderno compila e roda só com o .NET SDK; o resto precisa do MSBuild do Visual Studio.</summary>
@@ -39,9 +39,16 @@ public static partial class ProjectInspector
             || (Prop("ProjectTypeGuids")?.Contains("349c5851", StringComparison.OrdinalIgnoreCase) ?? false)
             || (sdk is null && hasWebConfig);
 
+        // Windows Service do .NET Framework: template do VS (ServiceBase é um Compile "Component"), sem WPF.
+        // Serviço .NET moderno (worker) roda como console, sem instalar.
+        var isService = sdk is null && output is not null && !string.Equals(output, "Library", StringComparison.OrdinalIgnoreCase)
+            && packages.Any(p => p.StartsWith("System.ServiceProcess", StringComparison.OrdinalIgnoreCase))
+            && !packages.Any(p => p.StartsWith("PresentationFramework", StringComparison.OrdinalIgnoreCase))
+            && doc.Descendants().Any(e => e.Name.LocalName == "SubType" && e.Value.Trim() == "Component");
         var kind = framework is not null && MobileTfm().IsMatch(framework) ? "mobile"
             : isTest ? "test"
             : isWeb ? "web"
+            : isService ? "service"
             : sdk?.Contains("Sdk.Worker", StringComparison.OrdinalIgnoreCase) == true ? "worker"
             : Prop("UseWPF") is "true" || Prop("UseWindowsForms") is "true" || string.Equals(output, "WinExe", StringComparison.OrdinalIgnoreCase) ? "desktop"
             : string.Equals(output, "Exe", StringComparison.OrdinalIgnoreCase) ? "console"

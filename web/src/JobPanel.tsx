@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { Alert, Anchor, Badge, Button, Card, Code, CopyButton, Group, Progress, Stack, Tabs, Text } from '@mantine/core';
 import { IconAlertTriangle, IconCheck, IconCircle, IconLoader2, IconX } from '@tabler/icons-react';
 import Publish from './Publish';
+import { call } from './api';
 
 export type MergeChk = { clean: boolean; ahead: number; behind: number; conflicts: { path: string; lastAuthor: string; url?: string | null }[]; details: string; branchUrl?: string | null };
 type App = { project: string; kind: string; pid: number; url: string | null; httpsUrl?: string | null; warning?: string | null };
@@ -9,7 +10,7 @@ type Tests = { total: number; passed: number; failed: number; failures: { name: 
 type Step = { key: string; title: string; status: 'todo' | 'current' | 'done' | 'error' };
 type Problem = { code?: string | null; message: string; file?: string | null; line?: number | null; project?: string | null; machine: boolean; hint?: string | null; url?: string | null; command?: string | null };
 export type Job = {
-  id: string; branch: string; sha: string; targetSha?: string; fetchWarning?: string; state: string; stage: string; percent?: number | null; elapsedSeconds: number;
+  id: string; repoId: string; branch: string; sha: string; targetSha?: string; fetchWarning?: string; state: string; stage: string; percent?: number | null; elapsedSeconds: number;
   baseline?: string | null; results: Record<string, string>; tests?: Record<string, Tests>; apps?: App[]; log: string[]; steps?: Step[]; problems?: Problem[]; report?: string; check?: MergeChk; mergeResults?: Record<string, string>;
 };
 
@@ -66,13 +67,17 @@ export default function JobPanel({ job, target, running }: { job: Job; target: s
   const [tab, setTab] = useState<string | null>(null);
   const [stopping, setStopping] = useState(false);
   const [stopped, setStopped] = useState(false);
+  const [stopError, setStopError] = useState<string>();
   const status = statusOf(job);
   const problems = job.problems ?? [];
   const failures = Object.entries(job.tests ?? {}).flatMap(([project, t]) => t.failures.map((f) => ({ project, ...f })));
   const active = tab ?? (job.state === 'error' && problems.length ? 'errors' : job.state === 'running' ? 'log' : 'summary');
   const stop = async () => {
     setStopping(true);
-    try { await fetch('/api/stop', { method: 'POST' }); setStopped(true); } finally { setStopping(false); }
+    try {
+      await call(`/api/stop?repoId=${encodeURIComponent(job.repoId)}`, 'POST');
+      setStopped(true); setStopError(undefined);
+    } catch (e) { setStopError((e as Error).message); } finally { setStopping(false); }
   };
 
   return (
@@ -112,7 +117,7 @@ export default function JobPanel({ job, target, running }: { job: Job; target: s
                 {job.tests?.[project] && <Text size="xs" c={job.tests[project].failed || job.tests[project].error ? 'red' : 'dimmed'}>{job.tests[project].error ?? `${job.tests[project].passed} de ${job.tests[project].total} passaram`}</Text>}
                 {app?.url && <Button component="a" href={app.url} target="_blank" size="compact-sm" variant="light">Abrir HTTP ({app.url})</Button>}
                 {app?.httpsUrl && <Button component="a" href={app.httpsUrl} target="_blank" size="compact-sm" variant="light" color="teal">Abrir HTTPS ({app.httpsUrl})</Button>}
-                {app && !app.url && app.kind !== 'finished' && <Text size="xs">janela aberta (pid {app.pid})</Text>}
+                {app && !app.url && app.kind !== 'finished' && <Text size="xs">{app.kind === 'service' ? `serviço temporário em execução` : `janela aberta (pid ${app.pid})`}</Text>}
                 {app?.warning && <Text size="xs" c="orange">Atenção: {app.warning}</Text>}
               </Group>
             );
@@ -120,8 +125,9 @@ export default function JobPanel({ job, target, running }: { job: Job; target: s
           {Object.keys(job.results).length === 0 && <Text size="sm" c="dimmed">{job.state === 'error' ? job.stage : 'Aguardando a compilação…'}</Text>}
           {!running && !!job.report && <Publish jobId={job.id} />}
           {!running && !!job.apps?.length && (stopped
-            ? <Alert color="teal" py={4}>Tudo parado: aplicativos encerrados.</Alert>
-            : <Button size="xs" color="red" variant="light" w="fit-content" loading={stopping} onClick={stop}>Parar tudo (encerrar aplicativos)</Button>)}
+            ? <Alert color="teal" py={4}>Parado: aplicativos deste repositório encerrados.</Alert>
+            : <Button size="xs" color="red" variant="light" w="fit-content" loading={stopping} onClick={stop}>Parar os apps deste repositório</Button>)}
+          {stopError && <Alert color="red">{stopError}</Alert>}
         </Stack></Tabs.Panel>
 
         <Tabs.Panel value="errors" pt="xs"><Stack gap="xs">

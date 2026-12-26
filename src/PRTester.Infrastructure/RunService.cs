@@ -5,36 +5,54 @@ using System.Net.Sockets;
 
 namespace PRTester.Infrastructure;
 
-public sealed record RunningApp(string Project, string Kind, int Pid, string? Url, string? HttpsUrl = null, string? Warning = null);
+public sealed record RunningApp(string Project, string Kind, int Pid, string? Url, string? HttpsUrl = null, string? Warning = null, string RepoId = "", string? Service = null);
 
 /// <summary>Sobe os projetos compilados: web via IIS Express (porta livre 51000–51999), WPF direto. Nada de shell livre.</summary>
 public sealed class RunService
 {
-    private readonly ConcurrentDictionary<int, (RunningApp App, Process Proc)> _running = new();
+    private readonly ConcurrentDictionary<int, (RunningApp App, Process Proc, string Repo)> _running = new();
 
-    public IReadOnlyList<RunningApp> List() => [.. _running.Values.Where(v => !v.Proc.HasExited).Select(v => v.App)];
+    private readonly ConcurrentDictionary<string, RunningApp> _services = new();
 
-    public async Task<RunningApp> StartAsync(string worktree, ProjectInfo project, Func<Task<string>> targetPath, Action<string> log, CancellationToken ct, DbProfile? profile = null)
+    public IReadOnlyList<RunningApp> List() => [.. _running.Values.Where(v => !v.Proc.HasExited).Select(v => v.App with { RepoId = v.Repo }), .. _services.Values];
+
+    public async Task<RunningApp> StartAsync(string repoId, string worktree, ProjectInfo project, Func<Task<string>> targetPath, Action<string> log, CancellationToken ct, DbProfile? profile = null)
     {
         var dir = Path.GetDirectoryName(project.Path)!;
         if (project.Kind == "web" && !project.UsesDotnet)
         {
             ApplyProfile(project.Name, [dir, Path.Combine(dir, "bin")], profile, log);
-            return await StartWebAsync(project.Name, dir, log, ct);
+            return Tag(repoId, await StartWebAsync(project.Name, dir, log, ct));
         }
         var output = await targetPath();
         var outDir = Path.GetDirectoryName(output)!;
-        SeedConnection(worktree, outDir, log, required: project.Kind == "desktop");
+        SeedConnection(worktree, outDir, log, required: project.Kind is "desktop" or "service");
         ApplyProfile(project.Name, project.Kind == "web" ? [dir, outDir] : [outDir], profile, log);
         if (!File.Exists(output)) throw new InvalidOperationException($"Saída do build não encontrada: {Path.GetFileName(output)}");
-        return project.Kind switch
+        if (project.Kind == "service") return await StartServiceAsync(repoId, project.Name, output, log, ct);
+        return Tag(repoId, project.Kind switch
         {
             "web" => await StartKestrelAsync(project.Name, dir, output, log, ct),
             "desktop" => StartDesktop(project.Name, output),
             _ => await StartConsoleAsync(project, output, log, ct),
-        };
+        });
     }
 
+    private RunningApp Tag(string repoId, RunningApp app)
+    {
+        if (_running.TryGetValue(app.Pid, out var v)) _running[app.Pid] = (app with { RepoId = repoId }, v.Proc, repoId);
+        return app with { RepoId = repoId };
+    }
+
+    private async Task<RunningApp> StartServiceAsync(string repoId, string name, string exe, Action<string> log, CancellationToken ct)
+    {
+        var service = WindowsServices.NameFor(repoId, name);
+        log($"> instalando o serviço temporário {service} (aceite o pedido de administrador)");
+        await WindowsServices.InstallAsync(service, exe, ct);
+        var app = new RunningApp(name, "service", 0, null, RepoId: repoId, Service: service);
+        _services[service] = app;
+        return app;
+    }
     private static void ApplyProfile(string project, string[] folders, DbProfile? profile, Action<string> log)
     {
         if (profile is null) return;
@@ -66,11 +84,13 @@ public sealed class RunService
         psi.Environment["ASPNETCORE_URLS"] = url.TrimEnd('/');
         psi.Environment["ASPNETCORE_ENVIRONMENT"] = "Development";
         var p = StartLogged(psi, name, log);
-        var warning = await ProbeAsync(url, p, ct);
+        string? warning;
+        try { warning = await ProbeAsync(url, p, ct); }
+        catch (OperationCanceledException) { p.Kill(true); throw; } // ainda não está na lista: não pode ficar órfão
         if (p.HasExited) throw new InvalidOperationException($"{name} encerrou ao iniciar (código {p.ExitCode}). Veja o log.");
         if (warning is not null) log($"! {name}: {warning}");
         var app = new RunningApp(name, "web", p.Id, url, Warning: warning);
-        _running[p.Id] = (app, p);
+        _running[p.Id] = (app, p, "");
         return app;
     }
 
@@ -87,11 +107,12 @@ public sealed class RunService
             wait.CancelAfter(TimeSpan.FromSeconds(5));
             try { await p.WaitForExitAsync(wait.Token); }
             catch (OperationCanceledException) when (!ct.IsCancellationRequested) { }
+            catch (OperationCanceledException) { p.Kill(true); throw; }
         }
         var exited = p.HasExited;
         var warning = exited && p.ExitCode != 0 ? $"terminou com código {p.ExitCode}" : null;
         var app = new RunningApp(project.Name, exited ? "finished" : project.Kind, p.Id, null, Warning: warning);
-        if (!exited) _running[p.Id] = (app, p);
+        if (!exited) _running[p.Id] = (app, p, "");
         return app;
     }
 
@@ -136,11 +157,13 @@ public sealed class RunService
         p.BeginOutputReadLine(); p.BeginErrorReadLine();
 
         var url = $"http://localhost:{port}/";
-        var warning = await ProbeAsync(url, p, ct);
+        string? warning;
+        try { warning = await ProbeAsync(url, p, ct); }
+        catch (OperationCanceledException) { p.Kill(true); throw; } // ainda não está na lista: não pode ficar órfão
         if (p.HasExited) throw new InvalidOperationException($"IIS Express encerrou (código {p.ExitCode}).");
         if (warning is not null) log($"! {name}: {warning}");
         var app = new RunningApp(name, "web", p.Id, url, sslPort is null ? null : $"https://localhost:{sslPort}/", warning);
-        _running[p.Id] = (app, p);
+        _running[p.Id] = (app, p, "");
         return app;
     }
 
@@ -214,20 +237,33 @@ public sealed class RunService
         var p = Process.Start(new ProcessStartInfo(exe) { UseShellExecute = false, WorkingDirectory = Path.GetDirectoryName(exe)! })
             ?? throw new InvalidOperationException("App não iniciou.");
         var app = new RunningApp(name, "desktop", p.Id, null);
-        _running[p.Id] = (app, p);
+        _running[p.Id] = (app, p, "");
         return app;
     }
-    public void StopAll()
+    /// <summary>Encerra processos (todos ou de um repositório). Serviços pedem administrador: use StopAsync.</summary>
+    public void StopAll(string? repoId = null)
     {
-        foreach (var (_, v) in _running)
+        foreach (var (pid, v) in _running)
+        {
+            if (repoId is not null && v.Repo != repoId) continue;
             try
             {
                 if (!v.Proc.HasExited) { v.Proc.Kill(true); v.Proc.WaitForExit(5000); } // espera soltar os arquivos antes do build
             }
             catch (InvalidOperationException) { }
-        _running.Clear();
+            _running.TryRemove(pid, out _);
+        }
     }
 
+    /// <summary>Encerra processos e remove serviços temporários do repositório (ou de todos, inclusive sobras).</summary>
+    public async Task StopAsync(string? repoId, CancellationToken ct)
+    {
+        StopAll(repoId);
+        var prefix = repoId is null ? WindowsServices.Prefix : WindowsServices.NameFor(repoId, "");
+        var names = WindowsServices.Installed().Where(n => n.StartsWith(prefix, StringComparison.Ordinal)).ToList();
+        await WindowsServices.RemoveAsync(names, ct);
+        foreach (var n in names) _services.TryRemove(n, out _);
+    }
     private static int? FreePort(int from, int to, bool optional)
     {
         for (var port = from; port < to; port++)
