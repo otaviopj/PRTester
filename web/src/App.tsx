@@ -214,13 +214,15 @@ export default function App() {
   }, [mode, repo, branch, target]);
   const [job, setJob] = useState<Job>();
   const [runError, setRunError] = useState<string>();
+  const [jobId, setJobId] = useState<string>();
   const [running, setRunning] = useState(false);
   const execute = async () => {
     if (!repo || !branch) return;
-    setRunning(true); setRunError(undefined); setJob(undefined);
+    setRunning(true); setJobId(undefined); setRunError(undefined); setJob(undefined);
     try {
       const { id } = await api<{ id: string }>('/api/jobs', { repoId: repo.id, branch, projects, target: mode === 'mrg' ? target : undefined, profileId: profileId ?? undefined, confirmProd: profile?.env === 'Producao' ? confirmProd : undefined });
       let j: Job;
+      setJobId(id);
       do {
         j = await api<Job>(`/api/jobs/${id}`);
         setJob({ ...j, log: j.log ?? [] });
@@ -302,7 +304,7 @@ export default function App() {
             </Group>
           </Alert>
         )}
-        {view === 'settings' ? <Settings onChanged={loadProfiles} />
+        {view === 'settings' ? <Settings onChanged={loadProfiles} repo={repo} />
           : view === 'history' ? <History />
           : view === 'diagnostics' ? <Diagnostics items={requirements} loading={checkingReq} error={reqError} onReload={loadRequirements} /> : (
         <Stack maw={760}>
@@ -420,6 +422,7 @@ export default function App() {
           <Button size="md" leftSection={<IconPlayerPlay size={18} />} disabled={!branch || !repo || projects.length === 0 || (profile?.env === 'Producao' && !confirmProd)} loading={running} onClick={execute}>
             Executar teste · {projects.length} projeto(s) · {mode === 'iso' ? 'isolado' : 'isolado + pós-merge'}
           </Button>
+          {running && jobId && <Button size="xs" color="red" variant="outline" w="fit-content" onClick={() => fetch(`/api/jobs/${jobId}/cancel`, { method: 'POST' })}>Cancelar teste</Button>}
           {runError && <Alert color="red" title="Não foi possível executar o teste">{runError}</Alert>}
           {job && <JobPanel key={job.id} job={job} target={target} running={running} />}
           {config && !repo && <Text size="sm" c="dimmed">Cole o link do repositório e clique em Localizar.</Text>}

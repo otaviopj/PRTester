@@ -62,11 +62,23 @@ Uso diário: atalho **PRTester** na área de trabalho (ver `01-instalacao.md`). 
 - **Diagnóstico** (menu lateral): confere Git, MSBuild, ferramentas web, Developer Pack do .NET Framework, IIS Express, .NET SDK e disco, com link de download ou comando `winget`. O PRTester não instala nada sozinho. Falta de item obrigatório aparece na tela de novo teste.
 - **Tema:** claro ou escuro, no rodapé do menu; o padrão é escuro.
 
+## 4.2 Comentar na PR e no Jira
+1. Ajustes → **Integrações**: token do GitHub (fine-grained, só no repositório, *Pull requests: read and write*) e, para o Jira Cloud, endereço `https://suaempresa.atlassian.net`, e-mail e API token. Tokens ficam com DPAPI e não entram no backup.
+2. No resultado do teste (aba Resumo) ou no Histórico: **Comentar na PR ou no Jira…**. Aparece a prévia editável; acrescente suas evidências.
+3. Marque a PR aberta do branch e/ou a task (chave lida do nome do branch, editável) e clique **Enviar comentário**. Nada é enviado sem esse clique.
+
+Limites: só github.com e Jira Cloud; anexos (prints) não são enviados.
+
+**Cancelar teste:** botão durante a execução. **Comparação com o destino:** se o build falhar e houver branch destino, o PRTester compila o mesmo projeto no destino e informa se o erro já existia.
+
 ## 5. Banco de dados
 - Padrão: o `Conexao.xml` do próprio branch (hoje aponta para o Azure SQL do projeto).
 - WPF: copia o `Conexao.xml` versionado em outro projeto do mesmo branch.
 - **Cuidado:** isso usa o banco do `Conexao.xml`. Não teste fluxos que gravam dados em banco de produção.
 - **Perfis de banco (Ajustes → Bancos):** nome, ambiente (Local/Teste/Homologacao/Producao), instância, banco, usuário e senha (valor de `SenhaDB` do Conexao.xml; guardada com DPAPI, nunca volta para a tela). No "Novo teste", seção 4, escolha o perfil; o `Conexao.xml` do worktree é sobrescrito (web e WPF). No próximo teste, e em **Parar tudo**, o git restaura o XML versionado e o PRTester apaga os `Conexao.xml` das pastas `bin`, então um perfil nunca passa para o teste seguinte. Se o projeto não tiver `Conexao.xml` com `<Produto>`, o teste **falha** em vez de iniciar com outro banco. Perfil de **Produção** exige marcar a confirmação.
+- **Testar conexão** (Ajustes → Bancos): abre a conexão com o perfil, usando a cifra do repositório selecionado, se configurada. Sem cifra, a senha vai como está no perfil.
+- **Importar de um Conexao.xml:** lê os `Conexao.xml` do seu clone (sem alterar) e cria o perfil; a senha não aparece na tela.
+- **Cifra do projeto** (opcional): informe dll, classe e métodos que o seu projeto usa para cifrar o `SenhaDB` (e, se preciso, onde está a chave). Assim você pode digitar a senha em texto normal e marcar "cifrar com a rotina do projeto". O PRTester chama a sua dll compilada pelo Windows PowerShell; chave e algoritmo não são copiados. Fica em `cipher.json`, só neste PC (entra no backup).
 - **[planejado]** banco de teste a partir de `.bak`.
 - **Ajustes → Armazenamento:** mostra tamanho de worktree/espelho e o botão "Limpar bin/obj" (recusa com app rodando).
 
@@ -78,7 +90,7 @@ Uso diário: atalho **PRTester** na área de trabalho (ver `01-instalacao.md`). 
 | `%LOCALAPPDATA%\PRTester\repos\` | espelhos | sim (recriado) |
 | `%LOCALAPPDATA%\PRTester\work\` | worktree de build (~2,3 GB) | sim, com nada rodando |
 
-**Backup:** copie `config.json`. O resto é recriável. **[planejado]** botão de backup/restore em Ajustes.
+**Backup:** Ajustes → Backup (repositórios, perfis de banco e cifra). Tokens e histórico não entram.
 
 ## 7. Problemas comuns
 | Sintoma | Causa / ação |

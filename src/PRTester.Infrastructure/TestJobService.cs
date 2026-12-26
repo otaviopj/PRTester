@@ -27,6 +27,8 @@ public sealed class TestJob
     public string? Report { get; set; }
     public List<string> Errors { get; } = [];
     public List<TestStep> Steps { get; } = [];
+    public CancellationTokenSource Cancellation { get; } = new();
+    public string? Baseline { get; set; } // erro de build comparado com o destino
     public Dictionary<string, TestSummary> Tests { get; } = new(); // projeto de teste -> resultado
     public IReadOnlyList<BuildError> Problems { get; set; } = [];
 
@@ -58,6 +60,13 @@ public sealed partial class TestJobService(ConfigStore store, WorktreeService wo
 
     public TestJob? Get(string id) => _jobs.GetValueOrDefault(id);
 
+    public bool Cancel(string id)
+    {
+        if (Get(id) is not { State: "queued" or "running" } job) return false;
+        job.Cancellation.Cancel();
+        return true;
+    }
+
     public async Task<TestJob> StartAsync(string repoId, string branch, string sha, string[] projects, string? target, DbProfile? profile, CancellationToken ct)
     {
         var cfg = await store.LoadAsync(ct);
@@ -76,7 +85,9 @@ public sealed partial class TestJobService(ConfigStore store, WorktreeService wo
 
     private async Task RunAsync(TestJob job, string mirror)
     {
-        await _gate.WaitAsync();
+        var ct = job.Cancellation.Token;
+        try { await _gate.WaitAsync(ct); }
+        catch (OperationCanceledException) { job.Stage = "Cancelado"; job.State = "error"; return; }
         var sw = Stopwatch.StartNew();
         void Line(string l)
         {
@@ -95,11 +106,12 @@ public sealed partial class TestJobService(ConfigStore store, WorktreeService wo
             worktrees.PurgeRuntimeConfig(job.RepoId);
             job.Begin("fetch");
             await RefreshAsync(job, mirror, Line);
+            ct.ThrowIfCancellationRequested();
             job.Begin("worktree");
             job.Stage = "Preparando worktree"; Line($"> worktree em {job.Sha[..8]} ({job.Branch})");
-            var wt = await worktrees.EnsureAsync(job.RepoId, mirror, job.Sha, default);
+            var wt = await worktrees.EnsureAsync(job.RepoId, mirror, job.Sha, ct);
 
-            var builder = new ProjectBuilder(wt, Line);
+            var builder = new ProjectBuilder(wt, Line, ct);
             var projects = job.Projects.Select(name => ProjectInspector.Read(WorktreeService.FindProject(wt, name)
                 ?? throw new InvalidOperationException($"Projeto {name}.csproj não encontrado neste branch."))).ToList();
             var tests = projects.Where(p => p.Kind == "test").ToList();
@@ -134,7 +146,7 @@ public sealed partial class TestJobService(ConfigStore store, WorktreeService wo
             foreach (var p in apps)
             {
                 job.Stage = $"Iniciando {p.Name}"; Line($"> start {p.Name}");
-                var app = await runner.StartAsync(wt, p, () => builder.TargetPathAsync(p), Line, default, job.Profile);
+                var app = await runner.StartAsync(wt, p, () => builder.TargetPathAsync(p), Line, ct, job.Profile);
                 if (app.Kind != "finished") job.Apps.Add(app);
                 job.Results[p.Name] = app.Warning is not null ? "running-with-error" : app.Kind == "finished" ? "executed" : "running";
                 if (app.Kind == "finished" && app.Warning is not null) job.Apps.Add(app);
@@ -143,7 +155,7 @@ public sealed partial class TestJobService(ConfigStore store, WorktreeService wo
             if (job.Target is not null)
             {
                 job.Begin("merge");
-                await MergePhaseAsync(job, mirror, Line);
+                await MergePhaseAsync(job, mirror, Line, ct);
                 if (job.Check is { Clean: false } || job.MergeResults.Values.Any(v => v is "error" or "tests-failed")) job.Close("error");
             }            job.Close("done");
             job.Percent = 100;
@@ -155,7 +167,11 @@ public sealed partial class TestJobService(ConfigStore store, WorktreeService wo
         }
         catch (Exception e)
         {
-            Line("ERRO: " + e.Message); job.Stage = e.Message;
+            var message = ct.IsCancellationRequested ? "Cancelado pelo usuário" : e.Message;
+            Line("ERRO: " + message);
+            if (!ct.IsCancellationRequested && job.Target is not null && job.Results.ContainsValue("error"))
+                await CompareWithTargetAsync(job, mirror, Line, ct);
+            job.Stage = ct.IsCancellationRequested ? "Cancelado pelo usuário" : e.Message;
             if (job.State == "running") { runner.StopAll(); job.Apps.Clear(); } // não deixa app órfão de um teste que falhou
             job.Close("error");
             await FinishAsync(job, "error");
@@ -211,7 +227,7 @@ public sealed partial class TestJobService(ConfigStore store, WorktreeService wo
     }
 
     /// <summary>N1 (merge-tree) + N2 (merge real em worktree efêmero) + N3 (build do resultado). Efêmero é apagado ao fim.</summary>
-    private async Task MergePhaseAsync(TestJob job, string mirror, Action<string> line)
+    private async Task MergePhaseAsync(TestJob job, string mirror, Action<string> line, CancellationToken ct)
     {
         job.Stage = $"Simulando merge com {job.Target}"; line($"> N1 merge-tree {job.Branch} + {job.Target}");
         job.Check = await merges.CheckAsync(mirror, job.Branch, job.Target!, default);
@@ -223,10 +239,10 @@ public sealed partial class TestJobService(ConfigStore store, WorktreeService wo
         {
             var targetSha = job.TargetSha ?? await worktrees.ResolveShaAsync(mirror, job.Target!, default);
             job.Stage = "Aplicando merge (worktree temporário)"; line("> N2 merge --no-commit --no-ff");
-            var wt = await worktrees.EnsureAsync(mid, mirror, job.Sha, default);
+            var wt = await worktrees.EnsureAsync(mid, mirror, job.Sha, ct);
             await GitCli.RunAsync(wt, default, "-c", "user.name=PRTester", "-c", "user.email=prtester@local", "merge", "--no-commit", "--no-ff", targetSha);
 
-            var builder = new ProjectBuilder(wt, line);
+            var builder = new ProjectBuilder(wt, line, ct);
             foreach (var name in job.Projects)
             {
                 var path = WorktreeService.FindProject(wt, name);
@@ -242,6 +258,31 @@ public sealed partial class TestJobService(ConfigStore store, WorktreeService wo
                 else job.MergeResults[name] = ok ? "built" : "error";
             }
         }        catch (InvalidOperationException e) { line("! merge: " + e.Message); job.MergeResults["merge"] = "error"; }
+        finally { await worktrees.RemoveAsync(mid, mirror, default); }
+    }
+
+    /// <summary>Compila os mesmos projetos no destino para dizer se o erro é novo do branch. Não entra nos erros do teste.</summary>
+    private async Task CompareWithTargetAsync(TestJob job, string mirror, Action<string> line, CancellationToken ct)
+    {
+        var mid = job.RepoId + "-merge";
+        var broken = job.Results.First(r => r.Value == "error").Key;
+        var codes = new HashSet<string>();
+        try
+        {
+            job.Stage = $"Comparando com {job.Target}"; line($"> comparando o erro com {job.Target}");
+            var wt = await worktrees.EnsureAsync(mid, mirror, job.TargetSha ?? await worktrees.ResolveShaAsync(mirror, job.Target!, ct), ct);
+            var path = WorktreeService.FindProject(wt, broken);
+            if (path is null) { job.Baseline = $"O projeto {broken} não existe em {job.Target}."; return; }
+            // Saída vai só para o log: erro do destino não pode aparecer como erro do branch.
+            var builder = new ProjectBuilder(wt, l => { lock (job.Log) job.Log.Add("[destino] " + l); if (BuildErrors.Code(l) is { } c) codes.Add(c); }, ct);
+            var p = ProjectInspector.Read(path);
+            var ok = await builder.RestoreAsync(p) && await builder.BuildAsync(p);
+            var mine = BuildErrors.Parse(job.Errors, s => s).Select(e => e.Code).OfType<string>().ToHashSet();
+            job.Baseline = ok ? $"{broken} compila em {job.Target}: o erro foi introduzido pelo branch."
+                : mine.Overlaps(codes) ? $"{broken} também falha em {job.Target} com {string.Join(", ", mine.Intersect(codes))}: o erro já existia."
+                : $"{broken} também falha em {job.Target}, mas com outro erro.";
+        }
+        catch (Exception e) when (e is InvalidOperationException or OperationCanceledException or IOException) { line("! comparação: " + e.Message); }
         finally { await worktrees.RemoveAsync(mid, mirror, default); }
     }
 

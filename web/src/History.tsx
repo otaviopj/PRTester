@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Accordion, Alert, Badge, Group, Loader, Stack, Text, Title } from '@mantine/core';
 import { Copy } from './JobPanel';
+import Publish from './Publish';
 
 type Entry = { id: string; at: string; repoId: string; branch: string; sha: string; target?: string | null; projects: string[]; outcome: string; seconds: number; report: string };
 
@@ -31,6 +32,7 @@ export default function History() {
             </Accordion.Control>
             <Accordion.Panel><Stack gap={4}>
               <Copy value={e.report} label="Copiar relatório" />
+              <Publish jobId={e.id} />
               <Text component="pre" size="xs" ff="monospace" style={{ whiteSpace: 'pre-wrap', margin: 0 }}>{e.report}</Text>
             </Stack></Accordion.Panel>
           </Accordion.Item>

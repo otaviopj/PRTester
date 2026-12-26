@@ -1,0 +1,120 @@
+using System.Net.Http.Headers;
+using System.Net.Http.Json;
+using System.Text;
+using System.Text.Json;
+using System.Text.RegularExpressions;
+
+namespace PRTester.Infrastructure;
+
+/// <summary>Tokens protegidos com DPAPI; nunca voltam para a tela nem entram no backup.</summary>
+public sealed record IntegrationSettings(string? GitHubToken = null, string? JiraUrl = null, string? JiraEmail = null, string? JiraToken = null);
+public sealed record IntegrationView(bool HasGitHubToken, string? JiraUrl, string? JiraEmail, bool HasJiraToken);
+public sealed record IntegrationInput(string? GitHubToken, string? JiraUrl, string? JiraEmail, string? JiraToken);
+public sealed record PullRequest(int Number, string Title, string Url);
+
+/// <summary>Comenta o relatório na PR (github.com) e na task (Jira Cloud). Só envia quando o usuário manda.</summary>
+public sealed partial class IntegrationService(ConfigStore store, HttpClient? client = null)
+{
+    private readonly HttpClient _http = client ?? new HttpClient(new HttpClientHandler { AllowAutoRedirect = false }) { Timeout = TimeSpan.FromSeconds(30) };
+    private string FilePath => Path.Combine(store.DataRoot, "integrations.json");
+
+    private async Task<IntegrationSettings> LoadAsync(CancellationToken ct) =>
+        File.Exists(FilePath) ? JsonSerializer.Deserialize<IntegrationSettings>(await File.ReadAllTextAsync(FilePath, ct)) ?? new() : new();
+
+    public async Task<IntegrationView> ViewAsync(CancellationToken ct) => View(await LoadAsync(ct));
+
+    private static IntegrationView View(IntegrationSettings s) => new(s.GitHubToken is not null, s.JiraUrl, s.JiraEmail, s.JiraToken is not null);
+
+    public async Task<IntegrationView> SaveAsync(IntegrationInput i, CancellationToken ct)
+    {
+        var old = await LoadAsync(ct);
+        var url = string.IsNullOrWhiteSpace(i.JiraUrl) ? null : JiraBase(i.JiraUrl);
+        // Endereço novo não herda o token antigo: ele não pode ser enviado a outro site.
+        var jiraToken = !string.IsNullOrEmpty(i.JiraToken) ? ProfileStore.Protect(i.JiraToken.Trim()) : url == old.JiraUrl ? old.JiraToken : null;
+        var next = new IntegrationSettings(
+            string.IsNullOrEmpty(i.GitHubToken) ? old.GitHubToken : ProfileStore.Protect(i.GitHubToken.Trim()),
+            url, string.IsNullOrWhiteSpace(i.JiraEmail) ? null : i.JiraEmail.Trim(), jiraToken);
+        Directory.CreateDirectory(store.DataRoot);
+        await File.WriteAllTextAsync(FilePath, JsonSerializer.Serialize(next), ct);
+        return View(next);
+    }
+
+    public void Clear() { if (File.Exists(FilePath)) File.Delete(FilePath); }
+
+    public static string JiraBase(string url) =>
+        Uri.TryCreate(url.Trim(), UriKind.Absolute, out var u) && u.Scheme == "https" && u.Host.EndsWith(".atlassian.net", StringComparison.OrdinalIgnoreCase)
+            ? $"https://{u.Host}" : throw new InvalidOperationException("Use o endereço do Jira Cloud: https://suaempresa.atlassian.net");
+
+    /// <summary>Chave da task no nome do branch (ex.: feature/ABC-123-texto).</summary>
+    public static string? IssueKey(string branch) => Key().Match(branch) is { Success: true } m ? m.Value.ToUpperInvariant() : null;
+
+    /// <summary>"dono/repo" para URLs do github.com; null para outros servidores.</summary>
+    public static string? GitHubSlug(string url)
+    {
+        var parts = RepoUrl.Normalize(url).Split('/', StringSplitOptions.RemoveEmptyEntries);
+        return parts.Length == 4 && parts[0] == "https:" && parts[1] == "github.com" ? $"{parts[2]}/{parts[3]}" : null;
+    }
+
+    public async Task<PullRequest?> FindPullRequestAsync(string repoUrl, string branch, CancellationToken ct)
+    {
+        if (GitHubSlug(repoUrl) is not { } slug) return null;
+        var owner = slug.Split('/')[0];
+        using var doc = await SendAsync(await GitHubAsync(HttpMethod.Get, $"repos/{slug}/pulls?state=open&head={Uri.EscapeDataString($"{owner}:{branch}")}", null, ct), "GitHub", ct);
+        var first = doc.RootElement.EnumerateArray().FirstOrDefault();
+        return first.ValueKind == JsonValueKind.Object
+            ? new(first.GetProperty("number").GetInt32(), first.GetProperty("title").GetString() ?? "", first.GetProperty("html_url").GetString() ?? "")
+            : null;
+    }
+
+    public async Task<string> CommentPullRequestAsync(string repoUrl, int number, string body, CancellationToken ct)
+    {
+        var slug = GitHubSlug(repoUrl) ?? throw new InvalidOperationException("Repositório não está no github.com.");
+        using var doc = await SendAsync(await GitHubAsync(HttpMethod.Post, $"repos/{slug}/issues/{number}/comments", new { body }, ct), "GitHub", ct);
+        return doc.RootElement.GetProperty("html_url").GetString() ?? "";
+    }
+
+    public async Task<string> CommentIssueAsync(string key, string body, CancellationToken ct)
+    {
+        if (!Key().IsMatch(key)) throw new InvalidOperationException("Chave de task inválida.");
+        var s = await LoadAsync(ct);
+        if (s.JiraUrl is null || s.JiraEmail is null || s.JiraToken is null) throw new InvalidOperationException("Configure o Jira em Ajustes (endereço, e-mail e token).");
+        using var req = new HttpRequestMessage(HttpMethod.Post, $"{JiraBase(s.JiraUrl)}/rest/api/2/issue/{key.ToUpperInvariant()}/comment") { Content = JsonContent.Create(new { body }) };
+        req.Headers.Authorization = new AuthenticationHeaderValue("Basic", Convert.ToBase64String(Encoding.UTF8.GetBytes($"{s.JiraEmail}:{ProfileStore.Unprotect(s.JiraToken)}")));
+        using var doc = await SendAsync(req, "Jira", ct);
+        return $"{s.JiraUrl}/browse/{key.ToUpperInvariant()}";
+    }
+
+    private async Task<HttpRequestMessage> GitHubAsync(HttpMethod method, string path, object? body, CancellationToken ct)
+    {
+        var s = await LoadAsync(ct);
+        if (s.GitHubToken is null) throw new InvalidOperationException("Configure o token do GitHub em Ajustes.");
+        var req = new HttpRequestMessage(method, "https://api.github.com/" + path);
+        req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", ProfileStore.Unprotect(s.GitHubToken));
+        req.Headers.UserAgent.ParseAdd("PRTester");
+        req.Headers.Accept.ParseAdd("application/vnd.github+json");
+        if (body is not null) req.Content = JsonContent.Create(body);
+        return req;
+    }
+
+    private async Task<JsonDocument> SendAsync(HttpRequestMessage req, string service, CancellationToken ct)
+    {
+        try
+        {
+            using var res = await _http.SendAsync(req, ct);
+            if (!res.IsSuccessStatusCode)
+                throw new InvalidOperationException((int)res.StatusCode switch
+                {
+                    401 => $"{service}: token recusado.",
+                    403 => $"{service}: token sem permissão para isso.",
+                    404 => $"{service}: não encontrado (confira o acesso do token).",
+                    var code => $"{service} respondeu HTTP {code}.",
+                });
+            return JsonDocument.Parse(await res.Content.ReadAsStringAsync(ct));
+        }
+        catch (HttpRequestException e) { throw new InvalidOperationException($"{service} sem acesso: {e.Message}"); }
+        catch (TaskCanceledException) when (!ct.IsCancellationRequested) { throw new InvalidOperationException($"{service} não respondeu a tempo."); }
+    }
+
+    [GeneratedRegex(@"(?<![A-Za-z0-9])[A-Za-z][A-Za-z0-9]{1,9}-\d+(?!\d)")]
+    private static partial Regex Key();
+}

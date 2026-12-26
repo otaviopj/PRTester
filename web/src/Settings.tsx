@@ -1,23 +1,19 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Alert, Badge, Button, Card, FileButton, Group, Select, Stack, Table, Text, TextInput, Title } from '@mantine/core';
+import { Alert, Badge, Button, Card, Checkbox, FileButton, Group, Select, Stack, Table, Text, TextInput, Title } from '@mantine/core';
 
 export type Profile = { id: string; name: string; env: string; instancia: string; banco: string; usuario: string };
+import { call } from './api';
+import { CipherCard, ImportConexao, IntegrationsCard, type RepoRef } from './SettingsExtras';
 type StorageItem = { name: string; path: string; bytes: number; managed: boolean };
 
 export const ENVS = ['Local', 'Teste', 'Homologacao', 'Producao'];
 const ENV_COLOR: Record<string, string> = { Local: 'gray', Teste: 'blue', Homologacao: 'yellow', Producao: 'red' };
 export const envColor = (e: string) => ENV_COLOR[e] ?? 'gray';
 
-async function call<T>(url: string, method = 'GET', body?: unknown): Promise<T> {
-  const r = await fetch(url, { method, headers: body ? { 'Content-Type': 'application/json' } : undefined, body: body ? JSON.stringify(body) : undefined });
-  const j = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error((j as { error?: string }).error ?? r.statusText);
-  return j as T;
-}
-
 const empty = { id: undefined as string | undefined, name: '', env: 'Teste', instancia: '', banco: '', usuario: '', senha: '' };
 
-export default function Settings({ onChanged }: { onChanged: () => void }) {
+export default function Settings({ onChanged, repo }: { onChanged: () => void; repo?: RepoRef }) {
+  const [encrypt, setEncrypt] = useState(false);
   const [profiles, setProfiles] = useState<Profile[]>([]);
   const [form, setForm] = useState(empty);
   const [storage, setStorage] = useState<StorageItem[]>([]);
@@ -34,8 +30,9 @@ export default function Settings({ onChanged }: { onChanged: () => void }) {
     catch (e) { setMsg({ ok: false, text: (e as Error).message }); }
   };
 
-  const save = () => act(async () => { await call('/api/profiles', 'POST', form); setForm(empty); return 'Perfil salvo.'; });
+  const save = () => act(async () => { await call('/api/profiles', 'POST', { ...form, encrypt, repoId: repo?.id }); setForm(empty); setEncrypt(false); return 'Perfil salvo.'; });
   const del = (id: string) => act(async () => { await call(`/api/profiles/${id}`, 'DELETE'); return 'Perfil removido.'; });
+  const test = (id: string) => act(async () => (await call<{ message: string }>(`/api/profiles/${id}/test?repoId=${encodeURIComponent(repo?.id ?? '')}`, 'POST')).message);
   const clean = () => act(async () => {
     const r = await call<{ freedBytes: number }>('/api/storage/clean', 'POST');
     return `Liberado ${(r.freedBytes / 1024 / 1024).toFixed(0)} MB (bin/obj).`;
@@ -72,6 +69,7 @@ export default function Settings({ onChanged }: { onChanged: () => void }) {
                 <Table.Td><Text size="xs" ff="monospace">{p.instancia} / {p.banco}</Text></Table.Td>
                 <Table.Td>
                   <Group gap="xs" justify="flex-end">
+                    <Button size="compact-xs" variant="subtle" onClick={() => test(p.id)}>Testar conexão</Button>
                     <Button size="compact-xs" variant="subtle" onClick={() => setForm({ ...p, senha: '' })}>Editar</Button>
                     <Button size="compact-xs" variant="subtle" color="red" onClick={() => del(p.id)}>Remover</Button>
                   </Group>
@@ -92,11 +90,16 @@ export default function Settings({ onChanged }: { onChanged: () => void }) {
           <TextInput label="Usuário" value={form.usuario} onChange={(e) => setForm({ ...form, usuario: e.currentTarget.value })} />
           <TextInput label={form.id ? 'Senha (vazio = manter)' : 'Senha (SenhaDB)'} type="password" value={form.senha} onChange={(e) => setForm({ ...form, senha: e.currentTarget.value })} />
         </Group>
+        {repo && <Checkbox checked={encrypt} onChange={(e) => setEncrypt(e.currentTarget.checked)} label="Digitei a senha em texto normal: cifrar com a rotina do projeto (configure abaixo)" />}
         <Group>
           <Button onClick={save}>{form.id ? 'Atualizar perfil' : 'Salvar perfil'}</Button>
           {form.id && <Button variant="subtle" onClick={() => setForm(empty)}>Cancelar</Button>}
         </Group>
+        {repo && <ImportConexao repoId={repo.id} envs={ENVS} act={act} />}
       </Stack></Card>
+
+      {repo && <CipherCard repoId={repo.id} act={act} />}
+      <IntegrationsCard act={act} />
 
       <Card withBorder><Stack>
         <Text size="xs" c="dimmed" tt="uppercase">Armazenamento · {(total / 1024 / 1024 / 1024).toFixed(1)} GB</Text>

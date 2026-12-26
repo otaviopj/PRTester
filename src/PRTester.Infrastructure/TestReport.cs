@@ -19,6 +19,7 @@ public static partial class TestReport
         if (job.FetchWarning is not null) sb.AppendLine($"- ⚠ {job.FetchWarning}");
         sb.AppendLine($"- Resultado: **{Outcome(job, failure)}**");
         if (failure is not null) sb.AppendLine($"- Motivo: {failure}");
+        if (job.Baseline is not null) sb.AppendLine($"- Comparação com o destino: {job.Baseline}");
         if (job.Profile is { } p) sb.AppendLine($"- Perfil de banco: {p.Name} ({p.Env})");
         foreach (var name in job.Projects)
         {

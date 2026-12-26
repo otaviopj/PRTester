@@ -9,7 +9,7 @@ public sealed record TestSummary(int Total, int Passed, int Failed, IReadOnlyLis
 }
 
 /// <summary>Restore, build e testes: "dotnet" para .NET moderno, MSBuild do Visual Studio para .NET Framework.</summary>
-public sealed class ProjectBuilder(string worktree, Action<string> line)
+public sealed class ProjectBuilder(string worktree, Action<string> line, CancellationToken ct = default)
 {
     private string? _msbuild;
 
@@ -20,7 +20,7 @@ public sealed class ProjectBuilder(string worktree, Action<string> line)
 
     private async Task<int> RunAsync(string file, params string[] args)
     {
-        try { return await ProcRunner.RunLinesAsync(file, args, worktree, line, default); }
+        try { return await ProcRunner.RunLinesAsync(file, args, worktree, line, ct); }
         catch (System.ComponentModel.Win32Exception) { throw new InvalidOperationException($"{file} não encontrado. Veja o Diagnóstico para instalar."); }
     }
 
@@ -47,9 +47,9 @@ public sealed class ProjectBuilder(string worktree, Action<string> line)
         if (p.UsesDotnet)
         {
             if (p.Framework is not null) args.Add($"-p:TargetFramework={p.Framework}");
-            await ProcRunner.RunLinesAsync("dotnet", ["msbuild", .. args], worktree, Capture, default);
+            await ProcRunner.RunLinesAsync("dotnet", ["msbuild", .. args], worktree, Capture, ct);
         }
-        else await ProcRunner.RunLinesAsync(await MsBuildAsync(), args, worktree, Capture, default);
+        else await ProcRunner.RunLinesAsync(await MsBuildAsync(), args, worktree, Capture, ct);
         return found ?? Path.Combine(Path.GetDirectoryName(p.Path)!, "bin", "Debug", p.Name + ".exe");
     }
 

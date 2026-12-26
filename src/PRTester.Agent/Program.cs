@@ -29,6 +29,8 @@ builder.Services.AddSingleton<ProfileStore>();
 builder.Services.AddSingleton<TestJobService>();
 builder.Services.AddSingleton<HistoryStore>();
 builder.Services.AddSingleton<RequirementsService>();
+builder.Services.AddSingleton<CipherService>();
+builder.Services.AddSingleton(sp => new IntegrationService(sp.GetRequiredService<ConfigStore>()));
 builder.Services.AddSingleton<UpdateService>();
 builder.Services.AddSingleton<IGitService, GitService>();
 var app = builder.Build();
@@ -91,7 +93,7 @@ app.MapGet("/api/backup", (ConfigStore s) =>
 {
     using var ms = new MemoryStream();
     using (var zip = new System.IO.Compression.ZipArchive(ms, System.IO.Compression.ZipArchiveMode.Create, true))
-        foreach (var n in new[] { "config.json", "profiles.json" })
+        foreach (var n in new[] { "config.json", "profiles.json", "cipher.json" })
         {
             var f = Path.Combine(s.DataRoot, n);
             if (File.Exists(f)) System.IO.Compression.ZipFileExtensions.CreateEntryFromFile(zip, f, n);
@@ -105,7 +107,7 @@ app.MapPost("/api/restore", async (HttpRequest req, ConfigStore s, CancellationT
     try
     {
         using var zip = new System.IO.Compression.ZipArchive(ms);
-        foreach (var n in new[] { "config.json", "profiles.json" })
+        foreach (var n in new[] { "config.json", "profiles.json", "cipher.json" })
             if (zip.GetEntry(n) is { } e)
             {
                 await using var st = e.Open();
@@ -230,7 +232,7 @@ app.MapGet("/api/jobs/{id}", (string id, TestJobService jobs) =>
 {
     if (jobs.Get(id) is not { } j) return Results.NotFound();
     string[] tail; lock (j.Log) tail = [.. j.Log.TakeLast(200)];
-    return Results.Ok(new { j.Id, j.Branch, Sha = j.Sha[..8], TargetSha = j.TargetSha?[..8], j.FetchWarning, j.State, j.Stage, j.Percent, j.ElapsedSeconds, j.Results, j.Apps, j.Check, j.MergeResults, j.Report, j.Steps, j.Problems, j.Tests, log = tail });
+    return Results.Ok(new { j.Id, j.Branch, Sha = j.Sha[..8], TargetSha = j.TargetSha?[..8], j.FetchWarning, j.State, j.Stage, j.Percent, j.ElapsedSeconds, j.Results, j.Apps, j.Check, j.MergeResults, j.Report, j.Steps, j.Problems, j.Tests, j.Baseline, log = tail });
 });
 
 app.MapGet("/api/diagnostics", async (RequirementsService r, CancellationToken ct) => Results.Ok(await r.CheckAsync(ct)));
@@ -247,12 +249,85 @@ app.MapPost("/api/merge-check", async (MergeRequest req, ConfigStore s, MergeSer
 });
 // Perfis de banco (senha nunca volta na API).
 app.MapGet("/api/profiles", async (ProfileStore p, CancellationToken ct) => (await p.ListAsync(ct)).Select(ProfileStore.View));
-app.MapPost("/api/profiles", async (DbProfileInput i, ProfileStore p, CancellationToken ct) =>
+app.MapPost("/api/profiles", async (DbProfileInput i, ProfileStore p, CipherService cipher, CancellationToken ct) =>
 {
-    try { return Results.Ok(await p.SaveAsync(i, ct)); }
+    try
+    {
+        // Senha digitada em texto normal: cifra com a rotina do projeto antes de guardar.
+        if (i.Encrypt == true && !string.IsNullOrEmpty(i.Senha))
+            i = i with { Senha = await cipher.EncryptAsync(i.RepoId ?? "", i.Senha, ct) };
+        return Results.Ok(await p.SaveAsync(i, ct));
+    }
     catch (InvalidOperationException e) { return Results.BadRequest(new { error = e.Message }); }
 });
 app.MapDelete("/api/profiles/{id}", async (string id, ProfileStore p, CancellationToken ct) => { await p.DeleteAsync(id, ct); return Results.Ok(); });
+app.MapPost("/api/profiles/{id}/test", async (string id, string? repoId, ProfileStore p, CipherService cipher, CancellationToken ct) =>
+{
+    if (await p.GetAsync(id, ct) is not { } profile) return Results.NotFound(new { error = "Perfil não encontrado." });
+    try { return Results.Ok(new { message = await cipher.TestConnectionAsync(repoId, profile, ct) }); }
+    catch (InvalidOperationException e) { return Results.BadRequest(new { error = e.Message }); }
+});
+app.MapGet("/api/cipher", async (string repoId, CipherService c, CancellationToken ct) => Results.Ok(new { config = await c.GetAsync(repoId, ct) }));
+app.MapPost("/api/cipher", async (CipherRequest req, CipherService c, ConfigStore s, CancellationToken ct) =>
+{
+    if ((await s.LoadAsync(ct)).Repos.All(r => r.Id != req.RepoId)) return Results.NotFound(new { error = "Repositório não cadastrado." });
+    try { await c.SaveAsync(req.RepoId, req.Config, ct); return Results.Ok(); }
+    catch (InvalidOperationException e) { return Results.BadRequest(new { error = e.Message }); }
+});
+// Importa perfis dos Conexao.xml do clone do usuário (somente leitura). A senha não sai do servidor.
+app.MapGet("/api/conexao", async (string repoId, ConfigStore s, CancellationToken ct) =>
+{
+    var repo = (await s.LoadAsync(ct)).Repos.FirstOrDefault(r => r.Id == repoId);
+    return repo is null ? Results.NotFound(new { error = "Repositório não cadastrado." })
+        : Results.Ok(ConexaoImport.List(repo.SourcePath).Select(e => new { e.File, e.Index, e.Instancia, e.Banco, e.Usuario }));
+});
+app.MapPost("/api/profiles/import", async (ImportRequest req, ConfigStore s, ProfileStore p, CancellationToken ct) =>
+{
+    var repo = (await s.LoadAsync(ct)).Repos.FirstOrDefault(r => r.Id == req.RepoId);
+    if (repo is null) return Results.NotFound(new { error = "Repositório não cadastrado." });
+    var e = ConexaoImport.List(repo.SourcePath).FirstOrDefault(x => x.File == req.File && x.Index == req.Index);
+    if (e is null) return Results.BadRequest(new { error = "Conexão não encontrada." });
+    try { return Results.Ok(await p.SaveAsync(new DbProfileInput(null, req.Name, req.Env, e.Instancia, e.Banco, e.Usuario, e.Senha), ct)); }
+    catch (InvalidOperationException ex) { return Results.BadRequest(new { error = ex.Message }); }
+});
+
+app.MapGet("/api/integrations", async (IntegrationService i, CancellationToken ct) => Results.Ok(await i.ViewAsync(ct)));
+app.MapPost("/api/integrations", async (IntegrationInput input, IntegrationService i, CancellationToken ct) =>
+{
+    try { return Results.Ok(await i.SaveAsync(input, ct)); }
+    catch (InvalidOperationException e) { return Results.BadRequest(new { error = e.Message }); }
+});
+app.MapDelete("/api/integrations", (IntegrationService i) => { i.Clear(); return Results.Ok(); });
+// Onde dá para comentar o resultado deste teste.
+app.MapGet("/api/publish/{jobId}", async (string jobId, HistoryStore h, ConfigStore s, IntegrationService i, CancellationToken ct) =>
+{
+    var entry = (await h.ListAsync(ct)).FirstOrDefault(x => x.Id == jobId);
+    var repo = entry is null ? null : (await s.LoadAsync(ct)).Repos.FirstOrDefault(r => r.Id == entry.RepoId);
+    if (entry is null || repo is null) return Results.NotFound(new { error = "Teste não encontrado no histórico." });
+    PullRequest? pr = null; string? prError = null;
+    try { pr = await i.FindPullRequestAsync(repo.Url, entry.Branch, ct); }
+    catch (InvalidOperationException e) { prError = e.Message; }
+    return Results.Ok(new { pr, prError, jiraKey = IntegrationService.IssueKey(entry.Branch), jira = (await i.ViewAsync(ct)).HasJiraToken, text = entry.Report });
+});
+// Só é chamado pelo botão Enviar; o texto é o que o usuário viu e editou na prévia.
+app.MapPost("/api/publish/{jobId}", async (string jobId, PublishRequest req, HistoryStore h, ConfigStore s, IntegrationService i, CancellationToken ct) =>
+{
+    var entry = (await h.ListAsync(ct)).FirstOrDefault(x => x.Id == jobId);
+    var repo = entry is null ? null : (await s.LoadAsync(ct)).Repos.FirstOrDefault(r => r.Id == entry.RepoId);
+    if (entry is null || repo is null) return Results.NotFound(new { error = "Teste não encontrado no histórico." });
+    if (string.IsNullOrWhiteSpace(req.Text)) return Results.BadRequest(new { error = "Comentário vazio." });
+    var text = TestReport.Sanitize(req.Text, repo.Id, s.DataRoot, Environment.GetFolderPath(Environment.SpecialFolder.UserProfile));
+    var links = new List<string>(); var errors = new List<string>();
+    if (req.PrNumber is { } n)
+        try { links.Add(await i.CommentPullRequestAsync(repo.Url, n, text, ct)); }
+        catch (InvalidOperationException e) { errors.Add(e.Message); }
+    if (!string.IsNullOrWhiteSpace(req.JiraKey))
+        try { links.Add(await i.CommentIssueAsync(req.JiraKey.Trim(), text, ct)); }
+        catch (InvalidOperationException e) { errors.Add(e.Message); }
+    return Results.Ok(new { links, errors });
+});
+app.MapPost("/api/jobs/{id}/cancel", (string id, TestJobService jobs) => jobs.Cancel(id) ? Results.Ok() : Results.NotFound());
+
 app.MapGet("/api/storage", (StorageService st) => Results.Ok(st.List()));
 app.MapPost("/api/storage/clean", (StorageService st) =>
 {
@@ -303,6 +378,9 @@ app.MapFallback(ServeIndex);
 app.Run();
 
 internal sealed record UrlRequest(string Url);
+internal sealed record CipherRequest(string RepoId, CipherConfig? Config);
+internal sealed record ImportRequest(string RepoId, string File, int Index, string Name, string Env);
+internal sealed record PublishRequest(string Text, int? PrNumber, string? JiraKey);
 internal sealed record JobRequest(string RepoId, string Branch, string[] Projects, string? Target = null, string? ProfileId = null, bool? ConfirmProd = null);
 internal sealed record ProjectsRequest(string RepoId, string[] Projects);
 internal sealed record RefreshRequest(string RepoId);

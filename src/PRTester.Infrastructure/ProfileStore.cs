@@ -10,7 +10,7 @@ public sealed record DbProfile(string Id, string Name, string Env, string Instan
 
 public sealed record DbProfileView(string Id, string Name, string Env, string Instancia, string Banco, string Usuario);
 
-public sealed record DbProfileInput(string? Id, string Name, string Env, string Instancia, string Banco, string Usuario, string? Senha);
+public sealed record DbProfileInput(string? Id, string Name, string Env, string Instancia, string Banco, string Usuario, string? Senha, bool? Encrypt = null, string? RepoId = null);
 
 public sealed class ProfileStore(ConfigStore store)
 {

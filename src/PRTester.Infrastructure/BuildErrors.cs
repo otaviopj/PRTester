@@ -25,6 +25,8 @@ public static partial class BuildErrors
         ["CS0234"] = new(false, "Tipo ou namespace não encontrado: referência ou pacote faltando no branch (ou restore incompleto)."),
     };
 
+    public static string? Code(string line) => LineRx().Match(line) is { Success: true } m ? Value(m, "code") : null;
+
     public static IReadOnlyList<BuildError> Parse(IEnumerable<string> lines, Func<string, string> sanitize)
     {
         var found = new List<BuildError>();
