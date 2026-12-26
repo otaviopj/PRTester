@@ -267,11 +267,22 @@ app.MapPost("/api/profiles/{id}/test", async (string id, string? repoId, Profile
     try { return Results.Ok(new { message = await cipher.TestConnectionAsync(repoId, profile, ct) }); }
     catch (InvalidOperationException e) { return Results.BadRequest(new { error = e.Message }); }
 });
-app.MapGet("/api/cipher", async (string repoId, CipherService c, CancellationToken ct) => Results.Ok(new { config = await c.GetAsync(repoId, ct) }));
+app.MapGet("/api/cipher", async (string repoId, CipherService c, ConfigStore s, CancellationToken ct) =>
+    (await s.LoadAsync(ct)).Repos.All(r => r.Id != repoId) ? Results.NotFound(new { error = "Repositório não cadastrado." }) : Results.Ok(await c.ViewAsync(repoId, ct)));
 app.MapPost("/api/cipher", async (CipherRequest req, CipherService c, ConfigStore s, CancellationToken ct) =>
 {
     if ((await s.LoadAsync(ct)).Repos.All(r => r.Id != req.RepoId)) return Results.NotFound(new { error = "Repositório não cadastrado." });
     try { await c.SaveAsync(req.RepoId, req.Config, ct); return Results.Ok(); }
+    catch (InvalidOperationException e) { return Results.BadRequest(new { error = e.Message }); }
+});
+// Corpo = bytes da dll. Fica só neste PC.
+app.MapPost("/api/cipher/dll", async (string repoId, string name, HttpRequest req, CipherService c, ConfigStore s, CancellationToken ct) =>
+{
+    if ((await s.LoadAsync(ct)).Repos.All(r => r.Id != repoId)) return Results.NotFound(new { error = "Repositório não cadastrado." });
+    if (req.ContentLength is null or > 10 * 1024 * 1024) return Results.BadRequest(new { error = "Arquivo inválido (dll de até 10 MB)." });
+    using var ms = new MemoryStream();
+    await req.Body.CopyToAsync(ms, ct);
+    try { return Results.Ok(await c.UploadAsync(repoId, Path.GetFileName(name), ms.ToArray(), ct)); }
     catch (InvalidOperationException e) { return Results.BadRequest(new { error = e.Message }); }
 });
 // Importa perfis dos Conexao.xml do clone do usuário (somente leitura). A senha não sai do servidor.

@@ -95,6 +95,43 @@ public sealed class Release130Tests : IDisposable
     public void Cifra_so_aceita_nome_de_dll(string library) =>
         Assert.Throws<InvalidOperationException>(() => CipherService.Validate(new(library, "A.B", "E", "D")));
 
+    [Theory]
+    [InlineData("public string Encrypt(string s) { return Var.key + \":\" + s; } public string Decrypt(string s) { return s; }", "E.Var.key")]
+    [InlineData("public string Encrypt(string s, string key) { return key + \":\" + s; } public string Decrypt(string s, string key) { return s; }", null)]
+    public async Task Dll_enviada_e_reconhecida_e_so_precisa_da_chave(string methods, string? keyField)
+    {
+        var build = Path.Combine(_tmp, "build");
+        Directory.CreateDirectory(build);
+        await CompileAsync(build, "Cifra.dll", "namespace E { public class Cifra { " + methods + " } public class Var { public static string key; } }");
+        var store = new ConfigStore(Path.Combine(_tmp, "data"));
+        await store.UpdateAsync(c => c with { Repos = [new RepoConfig("demo", "demo", "https://github.com/acme/demo", Path.Combine(_tmp, "vazio"), "")] }, default);
+        var service = new CipherService(store, new WorktreeService(store));
+
+        var found = Assert.Single(await service.UploadAsync("demo", "Cifra.dll", await File.ReadAllBytesAsync(Path.Combine(build, "Cifra.dll")), default));
+        Assert.Equal(("E.Cifra", "Encrypt", "Decrypt"), (found.Type, found.EncryptMethod, found.DecryptMethod));
+        Assert.Equal(["E.Var.key"], found.KeyFields);
+
+        var config = new CipherConfig("Cifra.dll", found.Type, found.EncryptMethod, found.DecryptMethod, keyField, Key: "chave-secreta");
+        await service.SaveAsync("demo", config, default);
+        Assert.DoesNotContain("chave-secreta", await File.ReadAllTextAsync(Path.Combine(store.DataRoot, "cipher.json")));
+        Assert.Equal("chave-secreta:abc", await service.EncryptAsync("demo", "abc", default));
+
+        await service.SaveAsync("demo", config with { Key = "" }, default); // vazio mantém
+        var view = await service.ViewAsync("demo", default);
+        Assert.Equal((true, "Cifra.dll", null), (view.HasKey, view.UploadedDll, view.Config!.Key));
+        Assert.Equal("chave-secreta:abc", await service.EncryptAsync("demo", "abc", default));
+
+        await service.SaveAsync("demo", null, default);
+        Assert.False(Directory.Exists(Path.Combine(store.DataRoot, "cipher", "demo")));
+    }
+
+    [Fact]
+    public async Task Upload_recusa_arquivo_que_nao_e_dll()
+    {
+        var service = new CipherService(new ConfigStore(_tmp), new WorktreeService(new ConfigStore(_tmp)));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => service.UploadAsync("demo", "x.dll", "texto"u8.ToArray(), default));
+    }
+
     private static async Task CompileAsync(string dir, string name, string code)
     {
         var csc = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "Microsoft.NET", "Framework64", "v4.0.30319", "csc.exe");

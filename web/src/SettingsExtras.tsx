@@ -1,5 +1,5 @@
-import { useEffect, useState } from 'react';
-import { Button, Card, Group, PasswordInput, Select, Stack, Text, TextInput } from '@mantine/core';
+import { useCallback, useEffect, useState } from 'react';
+import { Button, Card, FileButton, Group, PasswordInput, Select, Stack, Text, TextInput } from '@mantine/core';
 import { call } from './api';
 
 export type Act = (fn: () => Promise<string | void>) => Promise<void>;
@@ -7,32 +7,68 @@ export type RepoRef = { id: string };
 
 type Cipher = { library: string; type: string; encryptMethod: string; decryptMethod: string; keyField?: string | null; keyLibrary?: string | null; keySource?: string | null };
 const noCipher: Cipher = { library: '', type: '', encryptMethod: '', decryptMethod: '', keyField: '', keyLibrary: '', keySource: '' };
+type CipherView = { config?: Cipher | null; hasKey: boolean; uploadedDll?: string | null };
+type Candidate = { type: string; encryptMethod: string; decryptMethod: string; keyFields: string[] };
 type Found = { file: string; index: number; instancia: string; banco: string; usuario: string };
 
 export function CipherCard({ repoId, act }: { repoId: string; act: Act }) {
   const [form, setForm] = useState<Cipher>(noCipher);
-  useEffect(() => {
-    call<{ config?: Cipher | null }>(`/api/cipher?repoId=${encodeURIComponent(repoId)}`).then((r) => setForm(r.config ?? noCipher)).catch(() => setForm(noCipher));
+  const [key, setKey] = useState('');
+  const [view, setView] = useState<CipherView>();
+  const [candidates, setCandidates] = useState<Candidate[]>([]);
+  const [advanced, setAdvanced] = useState(false);
+  const load = useCallback(async () => {
+    const v = await call<CipherView>(`/api/cipher?repoId=${encodeURIComponent(repoId)}`);
+    setView(v); setForm(v.config ?? noCipher); setKey('');
   }, [repoId]);
+  useEffect(() => { setCandidates([]); setAdvanced(false); load().catch(() => { setView(undefined); setForm(noCipher); }); }, [load]);
+
+  const pick = (library: string, c: Candidate) => setForm({ ...noCipher, library, type: c.type, encryptMethod: c.encryptMethod, decryptMethod: c.decryptMethod, keyField: c.keyFields[0] ?? '' });
+  const upload = (file: File | null) => file && act(async () => {
+    const r = await fetch(`/api/cipher/dll?repoId=${encodeURIComponent(repoId)}&name=${encodeURIComponent(file.name)}`, { method: 'POST', body: file });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error((j as { error?: string }).error ?? r.statusText);
+    const found = j as Candidate[];
+    setCandidates(found);
+    setView((v) => ({ config: v?.config, hasKey: v?.hasKey ?? false, uploadedDll: file.name }));
+    if (found.length) { pick(file.name, found[0]); return 'Dll recebida e rotina reconhecida. Digite a chave e salve.'; }
+    setForm({ ...noCipher, library: file.name }); setAdvanced(true);
+    return 'Dll recebida, mas não reconheci a rotina: preencha classe e métodos abaixo.';
+  });
+
   const field = (name: keyof Cipher, label: string, placeholder: string) => (
     <TextInput label={label} placeholder={placeholder} value={form[name] ?? ''} onChange={(e) => setForm({ ...form, [name]: e.currentTarget.value })} />
   );
   return (
     <Card withBorder><Stack>
       <Text size="xs" c="dimmed" tt="uppercase">Cifra de senha do projeto (opcional)</Text>
-      <Text size="sm" c="dimmed">Indique a rotina que o seu projeto usa para cifrar o SenhaDB. O PRTester a chama na dll compilada; chave e algoritmo continuam no projeto. Vale para o repositório selecionado.</Text>
-      <Group grow>{field('library', 'Dll da cifra', 'MinhaCifra.dll')}{field('type', 'Classe', 'Namespace.Classe')}</Group>
-      <Group grow>{field('encryptMethod', 'Método que cifra', 'Encrypt')}{field('decryptMethod', 'Método que decifra', 'Decrypt')}</Group>
-      <Text size="xs" c="dimmed">Só se a chave precisar ser atribuída antes:</Text>
-      <Group grow>{field('keyField', 'Campo que recebe a chave', 'Namespace.Classe.campo')}{field('keyLibrary', 'Dll onde está a chave', 'MeuDominio.dll')}{field('keySource', 'Constante com a chave', 'Namespace.Classe.CHAVE')}</Group>
+      <Text size="sm" c="dimmed">Envie a dll que o seu projeto usa para cifrar o SenhaDB e digite a chave. A dll fica só neste PC (não vai para o backup) e a chave é protegida por DPAPI. Vale para o repositório selecionado.</Text>
       <Group>
-        <Button onClick={() => act(async () => { await call('/api/cipher', 'POST', { repoId, config: form }); return 'Cifra salva.'; })}>Salvar cifra</Button>
-        <Button variant="subtle" color="red" onClick={() => act(async () => { await call('/api/cipher', 'POST', { repoId, config: null }); setForm(noCipher); return 'Cifra removida.'; })}>Remover</Button>
+        <FileButton onChange={upload} accept=".dll">{(p) => <Button variant="light" {...p}>Enviar dll</Button>}</FileButton>
+        <Text size="sm">{view?.uploadedDll ?? (form.library ? `${form.library} (compilada no projeto)` : 'Nenhuma dll')}</Text>
+      </Group>
+      {candidates.length > 1 && (
+        <Select label="Rotina encontrada" allowDeselect={false} value={form.type} data={candidates.map((c) => ({ value: c.type, label: `${c.type} (${c.encryptMethod} / ${c.decryptMethod})` }))}
+          onChange={(v) => { const c = candidates.find((x) => x.type === v); if (c) pick(form.library, c); }} />
+      )}
+      <PasswordInput label="Chave" placeholder={view?.hasKey ? 'salva (vazio = manter)' : form.keySource ? 'lida do projeto (digite para substituir)' : ''} value={key} onChange={(e) => setKey(e.currentTarget.value)} />
+      <Button variant="subtle" size="compact-sm" w="fit-content" onClick={() => setAdvanced(!advanced)}>{advanced ? 'Ocultar campos avançados' : 'Campos avançados'}</Button>
+      {advanced && (
+        <Stack gap="xs">
+          <Group grow>{field('library', 'Dll da cifra', 'MinhaCifra.dll')}{field('type', 'Classe', 'Namespace.Classe')}</Group>
+          <Group grow>{field('encryptMethod', 'Método que cifra', 'Encrypt')}{field('decryptMethod', 'Método que decifra', 'Decrypt')}</Group>
+          {field('keyField', 'Campo que recebe a chave (vazio se ela for parâmetro ou não precisar)', 'Namespace.Classe.campo')}
+          <Text size="xs" c="dimmed">Em vez de digitar a chave, pode ser lida de uma dll compilada no projeto:</Text>
+          <Group grow>{field('keyLibrary', 'Dll onde está a chave', 'MeuDominio.dll')}{field('keySource', 'Constante com a chave', 'Namespace.Classe.CHAVE')}</Group>
+        </Stack>
+      )}
+      <Group>
+        <Button onClick={() => act(async () => { await call('/api/cipher', 'POST', { repoId, config: { ...form, key } }); await load(); return 'Cifra salva.'; })}>Salvar cifra</Button>
+        <Button variant="subtle" color="red" onClick={() => act(async () => { await call('/api/cipher', 'POST', { repoId, config: null }); setCandidates([]); await load(); return 'Cifra, chave e dll enviada removidas.'; })}>Remover</Button>
       </Group>
     </Stack></Card>
   );
 }
-
 export function ImportConexao({ repoId, envs, act }: { repoId: string; envs: string[]; act: Act }) {
   const [items, setItems] = useState<Found[]>();
   const [selected, setSelected] = useState<string | null>(null);
