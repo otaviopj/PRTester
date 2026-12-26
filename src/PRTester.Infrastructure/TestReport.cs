@@ -29,6 +29,8 @@ public static partial class TestReport
                 "running" => "rodando",
                 "running-with-error" => $"rodando com erro ({warning})",
                 "error" => "erro de build",
+                "executed" => "executado até o fim",
+                "tested" or "tests-failed" => Describe(job.Tests[name]),
                 _ => "não executado",
             };
             sb.AppendLine($"- {name}: {result}");
@@ -38,13 +40,19 @@ public static partial class TestReport
             sb.AppendLine($"- Resultado do merge: **{(m.Clean ? "sem conflito" : "COM CONFLITO")}**");
             sb.AppendLine($"- `{m.Branch}` está {m.Ahead} commit(s) à frente e {m.Behind} atrás de `{m.Target}`.");
             if (job.MergeResults.Count > 0)
-                sb.AppendLine("- Após merge (build): " + string.Join(", ", job.MergeResults.Select(kv => $"{kv.Key}={(kv.Value == "built" ? "compilou" : kv.Value == "error" ? "erro" : kv.Value)}")));
+                sb.AppendLine("- Após merge (build): " + string.Join(", ", job.MergeResults.Select(kv => $"{kv.Key}={(kv.Value == "built" ? "compilou" : kv.Value == "error" ? "erro" : kv.Value == "tests-failed" ? "testes falharam" : kv.Value)}")));
         }
         if (job.Errors.Count > 0)
         {
             sb.AppendLine().AppendLine("## Erros de build").AppendLine("```");
             foreach (var e in job.Errors) sb.AppendLine(e);
             sb.AppendLine("```");
+        }
+        if (job.Tests.Values.Any(t => t.Failures.Count > 0))
+        {
+            sb.AppendLine().AppendLine("## Testes falhando");
+            foreach (var (project, summary) in job.Tests)
+                foreach (var f in summary.Failures) sb.AppendLine($"- {project}: `{f.Name}`: {f.Message}");
         }
         if (m is { Clean: false })
         {
@@ -57,7 +65,13 @@ public static partial class TestReport
 
     public static string Outcome(TestJob job, string? failure) => failure is not null ? "FALHOU"
         : job.MergeResults.ContainsValue("error") ? "branch subiu, mas o build pós-merge FALHOU"
-        : job.Apps.Any(a => a.Warning is not null) ? "subiu com erro" : "subiu";
+        : job.MergeResults.ContainsValue("tests-failed") ? "branch ok, mas os testes pós-merge FALHARAM"
+        : job.Apps.Any(a => a.Warning is not null) ? "subiu com erro"
+        : job.Tests.Values.Any(t => !t.Ok) ? "compilou, mas há testes falhando"
+        : job.Apps.Count > 0 ? "subiu" : "compilou";
+
+    private static string Describe(TestSummary t) => t.Error is not null ? $"testes: {t.Error}"
+        : $"testes: {t.Passed} de {t.Total} passaram" + (t.Failed > 0 ? $", {t.Failed} falharam" : "");
 
     /// <summary>Caminhos do worktree viram relativos; perfil do Windows e credenciais em URL são ocultados.</summary>
     public static string Sanitize(string text, string repoId, string dataRoot, string userProfile)

@@ -180,6 +180,21 @@ app.MapPost("/api/branches/refresh", async (RefreshRequest req, ConfigStore s, I
     return Results.Ok(new { branches, warning });
 });
 
+// Descobre os .csproj do branch direto no espelho (sem worktree).
+app.MapGet("/api/projects/discover", async (string repoId, string branch, ConfigStore s, IGitService git, CancellationToken ct) =>
+{
+    var repo = (await s.LoadAsync(ct)).Repos.FirstOrDefault(r => r.Id == repoId);
+    if (repo is null) return Results.NotFound(new { error = "Repositório não cadastrado." });
+    var found = (await git.ListBranchesAsync(repo.MirrorPath, ct)).FirstOrDefault(x => x.Name == branch);
+    if (found is null) return Results.BadRequest(new { error = "Branch não encontrado no remoto (faça push para descobrir os projetos)." });
+    try
+    {
+        var list = await ProjectInspector.DiscoverAsync(repo.MirrorPath, "refs/heads/" + found.Name, ct);
+        return Results.Ok(list.Select(p => new { p.Name, p.Path, p.Kind, p.Framework }));
+    }
+    catch (InvalidOperationException e) { return Results.BadRequest(new { error = e.Message }); }
+});
+
 // Inicia teste: worktree → restore → build. Branch precisa existir na lista (validação).
 app.MapPost("/api/jobs", async (JobRequest req, ConfigStore s, IGitService git, TestJobService jobs, ProfileStore profiles, CancellationToken ct) =>
 {
@@ -215,7 +230,7 @@ app.MapGet("/api/jobs/{id}", (string id, TestJobService jobs) =>
 {
     if (jobs.Get(id) is not { } j) return Results.NotFound();
     string[] tail; lock (j.Log) tail = [.. j.Log.TakeLast(200)];
-    return Results.Ok(new { j.Id, j.Branch, Sha = j.Sha[..8], TargetSha = j.TargetSha?[..8], j.FetchWarning, j.State, j.Stage, j.Percent, j.ElapsedSeconds, j.Results, j.Apps, j.Check, j.MergeResults, j.Report, j.Steps, j.Problems, log = tail });
+    return Results.Ok(new { j.Id, j.Branch, Sha = j.Sha[..8], TargetSha = j.TargetSha?[..8], j.FetchWarning, j.State, j.Stage, j.Percent, j.ElapsedSeconds, j.Results, j.Apps, j.Check, j.MergeResults, j.Report, j.Steps, j.Problems, j.Tests, log = tail });
 });
 
 app.MapGet("/api/diagnostics", async (RequirementsService r, CancellationToken ct) => Results.Ok(await r.CheckAsync(ct)));
@@ -266,7 +281,7 @@ app.MapGet("/api/update/status", (UpdateService u) => Results.Ok(new { status = 
 app.MapPost("/api/projects", async (ProjectsRequest req, ConfigStore s, CancellationToken ct) =>
 {
     var names = req.Projects.Select(p => p.Trim()).Where(p => p.Length > 0).Distinct().ToList();
-    if (names.Any(p => !System.Text.RegularExpressions.Regex.IsMatch(p, @"^[A-Za-z0-9._-]+$")))
+    if (names.Any(p => !System.Text.RegularExpressions.Regex.IsMatch(p, @"^[A-Za-z0-9._][A-Za-z0-9._ -]*$")))
         return Results.BadRequest(new { error = "Nome de projeto inválido (use letras, números, ponto, hífen)." });
     if ((await s.LoadAsync(ct)).Repos.All(r => r.Id != req.RepoId)) return Results.NotFound(new { error = "Repositório não cadastrado." });
     await s.UpdateAsync(c => c with { Repos = [.. c.Repos.Select(r => r.Id == req.RepoId ? r with { Projects = names } : r)] }, ct);

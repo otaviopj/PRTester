@@ -14,24 +14,102 @@ public sealed class RunService
 
     public IReadOnlyList<RunningApp> List() => [.. _running.Values.Where(v => !v.Proc.HasExited).Select(v => v.App)];
 
-    public async Task<RunningApp> StartAsync(string worktree, string projectName, string csproj, Action<string> log, CancellationToken ct, DbProfile? profile = null)
+    public async Task<RunningApp> StartAsync(string worktree, ProjectInfo project, Func<Task<string>> targetPath, Action<string> log, CancellationToken ct, DbProfile? profile = null)
     {
-        var dir = Path.GetDirectoryName(csproj)!;
-        if (File.Exists(Path.Combine(dir, "web.config")))
+        var dir = Path.GetDirectoryName(project.Path)!;
+        if (project.Kind == "web" && !project.UsesDotnet)
         {
-            if (profile is not null)
-            {
-                var applied = 0;
-                foreach (var f in new[] { Path.Combine(dir, "Conexao.xml"), Path.Combine(dir, "bin", "Conexao.xml") })
-                    if (ProfileStore.ApplyOverlay(f, profile)) applied++;
-                if (applied == 0) throw ProfileNotApplied(projectName, profile);
-                log($"> banco: perfil '{profile.Name}' ({profile.Env})");
-            }
-            return await StartWebAsync(projectName, dir, log, ct);
+            ApplyProfile(project.Name, [dir, Path.Combine(dir, "bin")], profile, log);
+            return await StartWebAsync(project.Name, dir, log, ct);
         }
-        return StartDesktop(worktree, projectName, dir, log, profile);
+        var output = await targetPath();
+        var outDir = Path.GetDirectoryName(output)!;
+        SeedConnection(worktree, outDir, log, required: project.Kind == "desktop");
+        ApplyProfile(project.Name, project.Kind == "web" ? [dir, outDir] : [outDir], profile, log);
+        if (!File.Exists(output)) throw new InvalidOperationException($"Saída do build não encontrada: {Path.GetFileName(output)}");
+        return project.Kind switch
+        {
+            "web" => await StartKestrelAsync(project.Name, dir, output, log, ct),
+            "desktop" => StartDesktop(project.Name, output),
+            _ => await StartConsoleAsync(project, output, log, ct),
+        };
     }
 
+    private static void ApplyProfile(string project, string[] folders, DbProfile? profile, Action<string> log)
+    {
+        if (profile is null) return;
+        var applied = 0;
+        foreach (var folder in folders)
+            if (ProfileStore.ApplyOverlay(Path.Combine(folder, "Conexao.xml"), profile)) applied++;
+        if (applied == 0) throw ProfileNotApplied(project, profile);
+        log($"> banco: perfil '{profile.Name}' ({profile.Env})");
+    }
+
+    /// <summary>Apps fora do IIS podem ler Conexao.xml do diretório do exe sem versioná-lo: copia a versionada em outro projeto do mesmo branch.</summary>
+    private static void SeedConnection(string worktree, string outDir, Action<string> log, bool required)
+    {
+        var target = Path.Combine(outDir, "Conexao.xml");
+        if (!Directory.Exists(outDir) || File.Exists(target)) return;
+        string[] skip = ["\\bin\\", "\\obj\\", "\\packages\\", "\\node_modules\\", "\\Conexoes\\"];
+        var seed = Directory.EnumerateFiles(worktree, "Conexao.xml", SearchOption.AllDirectories)
+            .Where(f => !skip.Any(s => f.Contains(s, StringComparison.OrdinalIgnoreCase)))
+            .OrderBy(f => f.Length).FirstOrDefault();
+        if (seed is not null) { File.Copy(seed, target); log("> Conexao.xml copiada de outro projeto do branch (padrão do branch)"); }
+        else if (required) log("! Conexao.xml não encontrada; o app pode pedir configuração.");
+    }
+
+    /// <summary>ASP.NET Core: roda a dll compilada em porta livre, só em localhost.</summary>
+    private async Task<RunningApp> StartKestrelAsync(string name, string dir, string dll, Action<string> log, CancellationToken ct)
+    {
+        var url = $"http://localhost:{FreePort(51000, 52000)}/";
+        var psi = Dotnet(dll, dir);
+        psi.Environment["ASPNETCORE_URLS"] = url.TrimEnd('/');
+        psi.Environment["ASPNETCORE_ENVIRONMENT"] = "Development";
+        var p = StartLogged(psi, name, log);
+        var warning = await ProbeAsync(url, p, ct);
+        if (p.HasExited) throw new InvalidOperationException($"{name} encerrou ao iniciar (código {p.ExitCode}). Veja o log.");
+        if (warning is not null) log($"! {name}: {warning}");
+        var app = new RunningApp(name, "web", p.Id, url, Warning: warning);
+        _running[p.Id] = (app, p);
+        return app;
+    }
+
+    /// <summary>Console e worker: espera alguns segundos; quem termina com código diferente de zero é erro.</summary>
+    private async Task<RunningApp> StartConsoleAsync(ProjectInfo project, string output, Action<string> log, CancellationToken ct)
+    {
+        var dir = Path.GetDirectoryName(output)!;
+        var psi = output.EndsWith(".dll", StringComparison.OrdinalIgnoreCase)
+            ? Dotnet(output, dir)
+            : new ProcessStartInfo(output) { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true, WorkingDirectory = dir };
+        var p = StartLogged(psi, project.Name, log);
+        using (var wait = CancellationTokenSource.CreateLinkedTokenSource(ct))
+        {
+            wait.CancelAfter(TimeSpan.FromSeconds(5));
+            try { await p.WaitForExitAsync(wait.Token); }
+            catch (OperationCanceledException) when (!ct.IsCancellationRequested) { }
+        }
+        var exited = p.HasExited;
+        var warning = exited && p.ExitCode != 0 ? $"terminou com código {p.ExitCode}" : null;
+        var app = new RunningApp(project.Name, exited ? "finished" : project.Kind, p.Id, null, Warning: warning);
+        if (!exited) _running[p.Id] = (app, p);
+        return app;
+    }
+
+    private static ProcessStartInfo Dotnet(string dll, string dir)
+    {
+        var psi = new ProcessStartInfo("dotnet") { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true, WorkingDirectory = dir };
+        psi.ArgumentList.Add(dll);
+        return psi;
+    }
+
+    private static Process StartLogged(ProcessStartInfo psi, string name, Action<string> log)
+    {
+        var p = Process.Start(psi) ?? throw new InvalidOperationException($"{name} não iniciou.");
+        p.OutputDataReceived += (_, e) => { if (e.Data is not null) log($"[{name}] {e.Data}"); };
+        p.ErrorDataReceived += (_, e) => { if (e.Data is not null) log($"[{name}] {e.Data}"); };
+        p.BeginOutputReadLine(); p.BeginErrorReadLine();
+        return p;
+    }
     private async Task<RunningApp> StartWebAsync(string name, string dir, Action<string> log, CancellationToken ct)
     {
         var iis = new[] { @"C:\Program Files (x86)\IIS Express\iisexpress.exe", @"C:\Program Files\IIS Express\iisexpress.exe" }.FirstOrDefault(File.Exists)
@@ -128,34 +206,17 @@ public sealed class RunService
         }
     }
 
-    private RunningApp StartDesktop(string worktree, string name, string projDir, Action<string> log, DbProfile? profile)
+    private RunningApp StartDesktop(string name, string output)
     {
-        var exe = Path.Combine(projDir, "bin", "Debug", name + ".exe");
-        if (!File.Exists(exe)) throw new InvalidOperationException($"Executável não encontrado: {exe}");
-        var outDir = Path.GetDirectoryName(exe)!;
-        // Apps desktop podem ler Conexao.xml do diretório do exe sem versioná-lo: copia a versionada em outro projeto do mesmo branch.
-        var target = Path.Combine(outDir, "Conexao.xml");
-        if (!File.Exists(target))
-        {
-            string[] skip = ["\\bin\\", "\\obj\\", "\\packages\\", "\\node_modules\\", "\\Conexoes\\"];
-            var seed = Directory.EnumerateFiles(worktree, "Conexao.xml", SearchOption.AllDirectories)
-                .Where(f => !skip.Any(s => f.Contains(s, StringComparison.OrdinalIgnoreCase)))
-                .OrderBy(f => f.Length).FirstOrDefault();
-            if (seed is not null) { File.Copy(seed, target); log("> Conexao.xml copiada de outro projeto do branch (padrão do branch)"); }
-            else log("! Conexao.xml não encontrada; o app pode pedir configuração.");
-        }
-        if (profile is not null)
-        {
-            if (!ProfileStore.ApplyOverlay(target, profile)) throw ProfileNotApplied(name, profile);
-            log($"> banco: perfil '{profile.Name}' ({profile.Env})");
-        }
-        var p = Process.Start(new ProcessStartInfo(exe) { UseShellExecute = false, WorkingDirectory = outDir })
+        // Em .NET moderno o TargetPath é a dll; o executável fica ao lado.
+        var exe = Path.ChangeExtension(output, ".exe");
+        if (!File.Exists(exe)) throw new InvalidOperationException($"Executável não encontrado: {Path.GetFileName(exe)}");
+        var p = Process.Start(new ProcessStartInfo(exe) { UseShellExecute = false, WorkingDirectory = Path.GetDirectoryName(exe)! })
             ?? throw new InvalidOperationException("App não iniciou.");
         var app = new RunningApp(name, "desktop", p.Id, null);
         _running[p.Id] = (app, p);
         return app;
     }
-
     public void StopAll()
     {
         foreach (var (_, v) in _running)

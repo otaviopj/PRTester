@@ -4,11 +4,12 @@ import { IconAlertTriangle, IconCheck, IconCircle, IconLoader2, IconX } from '@t
 
 export type MergeChk = { clean: boolean; ahead: number; behind: number; conflicts: { path: string; lastAuthor: string; url?: string | null }[]; details: string; branchUrl?: string | null };
 type App = { project: string; kind: string; pid: number; url: string | null; httpsUrl?: string | null; warning?: string | null };
+type Tests = { total: number; passed: number; failed: number; failures: { name: string; message: string }[]; error?: string | null };
 type Step = { key: string; title: string; status: 'todo' | 'current' | 'done' | 'error' };
 type Problem = { code?: string | null; message: string; file?: string | null; line?: number | null; project?: string | null; machine: boolean; hint?: string | null; url?: string | null; command?: string | null };
 export type Job = {
   id: string; branch: string; sha: string; targetSha?: string; fetchWarning?: string; state: string; stage: string; percent?: number | null; elapsedSeconds: number;
-  results: Record<string, string>; apps?: App[]; log: string[]; steps?: Step[]; problems?: Problem[]; report?: string; check?: MergeChk; mergeResults?: Record<string, string>;
+  results: Record<string, string>; tests?: Record<string, Tests>; apps?: App[]; log: string[]; steps?: Step[]; problems?: Problem[]; report?: string; check?: MergeChk; mergeResults?: Record<string, string>;
 };
 
 const resultText: Record<string, { label: string; color: string }> = {
@@ -16,13 +17,17 @@ const resultText: Record<string, { label: string; color: string }> = {
   running: { label: 'rodando', color: 'teal' },
   'running-with-error': { label: 'rodando com erro', color: 'orange' },
   error: { label: 'falhou', color: 'red' },
+  executed: { label: 'executado até o fim', color: 'teal' },
+  tested: { label: 'testes ok', color: 'teal' },
+  'tests-failed': { label: 'testes falhando', color: 'red' },
 };
 
 export function statusOf(job: Job): { label: string; color: string } {
   if (job.state === 'queued') return { label: 'Na fila', color: 'gray' };
   if (job.state === 'running') return { label: 'Em andamento', color: 'blue' };
   if (job.state === 'error') return { label: 'Falhou', color: 'red' };
-  const alert = job.apps?.some((a) => a.warning) || job.check?.clean === false || Object.values(job.mergeResults ?? {}).includes('error');
+  const alert = job.apps?.some((a) => a.warning) || job.check?.clean === false || Object.values(job.mergeResults ?? {}).some((v) => v === 'error' || v === 'tests-failed')
+    || Object.values(job.results).includes('tests-failed');
   return alert ? { label: 'Concluído com alertas', color: 'orange' } : { label: 'Concluído', color: 'teal' };
 }
 
@@ -62,6 +67,7 @@ export default function JobPanel({ job, target, running }: { job: Job; target: s
   const [stopped, setStopped] = useState(false);
   const status = statusOf(job);
   const problems = job.problems ?? [];
+  const failures = Object.entries(job.tests ?? {}).flatMap(([project, t]) => t.failures.map((f) => ({ project, ...f })));
   const active = tab ?? (job.state === 'error' && problems.length ? 'errors' : job.state === 'running' ? 'log' : 'summary');
   const stop = async () => {
     setStopping(true);
@@ -89,7 +95,7 @@ export default function JobPanel({ job, target, running }: { job: Job; target: s
       <Tabs value={active} onChange={setTab}>
         <Tabs.List>
           <Tabs.Tab value="summary">Resumo</Tabs.Tab>
-          <Tabs.Tab value="errors" rightSection={problems.length ? <Badge size="xs" color="red">{problems.length}</Badge> : null}>Erros</Tabs.Tab>
+          <Tabs.Tab value="errors" rightSection={problems.length + failures.length ? <Badge size="xs" color="red">{problems.length + failures.length}</Badge> : null}>Erros</Tabs.Tab>
           <Tabs.Tab value="log">Log</Tabs.Tab>
           <Tabs.Tab value="report" disabled={!job.report}>Relatório</Tabs.Tab>
         </Tabs.List>
@@ -101,9 +107,10 @@ export default function JobPanel({ job, target, running }: { job: Job; target: s
             return (
               <Group key={project} gap="xs">
                 <Badge variant="light" color={info.color}>{project} · {info.label}</Badge>
+                {job.tests?.[project] && <Text size="xs" c={job.tests[project].failed || job.tests[project].error ? 'red' : 'dimmed'}>{job.tests[project].error ?? `${job.tests[project].passed} de ${job.tests[project].total} passaram`}</Text>}
                 {app?.url && <Button component="a" href={app.url} target="_blank" size="compact-sm" variant="light">Abrir HTTP ({app.url})</Button>}
                 {app?.httpsUrl && <Button component="a" href={app.httpsUrl} target="_blank" size="compact-sm" variant="light" color="teal">Abrir HTTPS ({app.httpsUrl})</Button>}
-                {app && !app.url && <Text size="xs">janela aberta (pid {app.pid})</Text>}
+                {app && !app.url && app.kind !== 'finished' && <Text size="xs">janela aberta (pid {app.pid})</Text>}
                 {app?.warning && <Text size="xs" c="orange">Atenção: {app.warning}</Text>}
               </Group>
             );
@@ -115,8 +122,14 @@ export default function JobPanel({ job, target, running }: { job: Job; target: s
         </Stack></Tabs.Panel>
 
         <Tabs.Panel value="errors" pt="xs"><Stack gap="xs">
-          {problems.length === 0 && <Text size="sm" c="dimmed">{job.state === 'error' ? 'Nenhum erro de build reconhecido. Veja o log.' : 'Nenhum erro de build.'}</Text>}
+          {problems.length + failures.length === 0 && <Text size="sm" c="dimmed">{job.state === 'error' ? 'Nenhum erro de build reconhecido. Veja o log.' : 'Nenhum erro de build.'}</Text>}
           {problems.map((p, i) => <ProblemCard key={i} p={p} />)}
+          {failures.map((f, i) => (
+            <Alert key={i} color="red" title={`Teste falhou · ${f.project}`}>
+              <Text size="sm" ff="monospace">{f.name}</Text>
+              <Text size="xs">{f.message}</Text>
+            </Alert>
+          ))}
         </Stack></Tabs.Panel>
 
         <Tabs.Panel value="log" pt="xs">

@@ -27,6 +27,7 @@ public sealed class TestJob
     public string? Report { get; set; }
     public List<string> Errors { get; } = [];
     public List<TestStep> Steps { get; } = [];
+    public Dictionary<string, TestSummary> Tests { get; } = new(); // projeto de teste -> resultado
     public IReadOnlyList<BuildError> Problems { get; set; } = [];
 
     /// <summary>Conclui a etapa em andamento e inicia a próxima.</summary>
@@ -98,52 +99,64 @@ public sealed partial class TestJobService(ConfigStore store, WorktreeService wo
             job.Stage = "Preparando worktree"; Line($"> worktree em {job.Sha[..8]} ({job.Branch})");
             var wt = await worktrees.EnsureAsync(job.RepoId, mirror, job.Sha, default);
 
-            var msbuild = await MsBuildLocator.FindAsync(default)
-                ?? throw new InvalidOperationException("MSBuild do Visual Studio não encontrado (vswhere). Instale o VS Build Tools.");
-            Line($"> msbuild: {msbuild}");
+            var builder = new ProjectBuilder(wt, Line);
+            var projects = job.Projects.Select(name => ProjectInspector.Read(WorktreeService.FindProject(wt, name)
+                ?? throw new InvalidOperationException($"Projeto {name}.csproj não encontrado neste branch."))).ToList();
+            var tests = projects.Where(p => p.Kind == "test").ToList();
+            var apps = projects.Where(p => p.Kind is not ("test" or "library" or "mobile")).ToList();
+            if (tests.Count > 0) job.Steps.Insert(job.Steps.FindIndex(s => s.Key == "start"), new("test", "Testar"));
+            if (apps.Count == 0) job.Steps.RemoveAll(s => s.Key == "start");
 
             job.Begin("build");
-            var total = job.Projects.Length * 2; var step = 0;
-            foreach (var name in job.Projects)
+            var total = projects.Count * 2; var step = 0;
+            foreach (var p in projects)
             {
-                var proj = WorktreeService.FindProject(wt, name) ?? throw new InvalidOperationException($"Projeto {name}.csproj não encontrado neste branch.");
-                var sln = wt + "\\";
-
-                job.Stage = $"Restaurando pacotes ({name})"; job.Percent = step * 100 / total; Line($"> restore {name}");
-                if (await ProcRunner.RunLinesAsync(msbuild, [proj, "/t:Restore", "/p:RestoreRecursive=true", "/p:RestorePackagesConfig=true", $"/p:SolutionDir={sln}", "/v:minimal", "/nologo", MsBuildLocator.VsProp(msbuild)], wt, Line, default) != 0)
-                { job.Results[name] = "error"; throw new InvalidOperationException($"Restore falhou em {name}."); }
+                job.Stage = $"Restaurando pacotes ({p.Name})"; job.Percent = step * 100 / total; Line($"> restore {p.Name}");
+                if (!await builder.RestoreAsync(p)) { job.Results[p.Name] = "error"; throw new InvalidOperationException($"Restore falhou em {p.Name}."); }
                 step++;
-
-                job.Stage = $"Compilando ({name})"; job.Percent = step * 100 / total; Line($"> build {name}");
-                if (await ProcRunner.RunLinesAsync(msbuild, [proj, "/t:Build", "/p:Configuration=Debug", $"/p:SolutionDir={sln}", "/m", "/v:minimal", "/nologo", MsBuildLocator.VsProp(msbuild)], wt, Line, default) != 0)
-                { job.Results[name] = "error"; throw new InvalidOperationException($"Build falhou em {name}."); }
-                job.Results[name] = "built"; step++;
+                job.Stage = $"Compilando ({p.Name})"; job.Percent = step * 100 / total; Line($"> build {p.Name}");
+                if (!await builder.BuildAsync(p)) { job.Results[p.Name] = "error"; throw new InvalidOperationException($"Build falhou em {p.Name}."); }
+                job.Results[p.Name] = "built"; step++;
             }
-            job.Begin("start");
-            foreach (var name in job.Projects)
+            if (tests.Count > 0)
             {
-                job.Stage = $"Iniciando {name}"; Line($"> start {name}");
-                var proj = WorktreeService.FindProject(wt, name)!;
-                var app = await runner.StartAsync(wt, name, proj, Line, default, job.Profile);
-                job.Apps.Add(app); job.Results[name] = app.Warning is null ? "running" : "running-with-error";
-                Line(app.Url is null ? $"> {name} aberto (pid {app.Pid})" : $"> {name} em {app.Url}");
+                job.Begin("test");
+                foreach (var p in tests)
+                {
+                    job.Stage = $"Testando ({p.Name})"; Line($"> test {p.Name}");
+                    var summary = await builder.TestAsync(p);
+                    job.Tests[p.Name] = summary;
+                    job.Results[p.Name] = summary.Ok ? "tested" : "tests-failed";
+                }
+                if (tests.Any(p => !job.Tests[p.Name].Ok)) job.Close("error");
+            }
+            if (apps.Count > 0) job.Begin("start");
+            foreach (var p in apps)
+            {
+                job.Stage = $"Iniciando {p.Name}"; Line($"> start {p.Name}");
+                var app = await runner.StartAsync(wt, p, () => builder.TargetPathAsync(p), Line, default, job.Profile);
+                if (app.Kind != "finished") job.Apps.Add(app);
+                job.Results[p.Name] = app.Warning is not null ? "running-with-error" : app.Kind == "finished" ? "executed" : "running";
+                if (app.Kind == "finished" && app.Warning is not null) job.Apps.Add(app);
+                Line(app.Url is not null ? $"> {p.Name} em {app.Url}" : app.Kind == "finished" ? $"> {p.Name} terminou" : $"> {p.Name} aberto (pid {app.Pid})");
             }
             if (job.Target is not null)
             {
                 job.Begin("merge");
-                await MergePhaseAsync(job, mirror, msbuild, Line);
-                if (job.Check is { Clean: false } || job.MergeResults.ContainsValue("error")) job.Close("error");
-            }
-            job.Close("done");
+                await MergePhaseAsync(job, mirror, Line);
+                if (job.Check is { Clean: false } || job.MergeResults.Values.Any(v => v is "error" or "tests-failed")) job.Close("error");
+            }            job.Close("done");
             job.Percent = 100;
-            job.Stage = job.Apps.Any(a => a.Warning is not null) ? "Rodando, mas há app com erro"
-                : job.Check is { Clean: false } ? "Rodando (merge com conflito)" : "Rodando";
+            job.Stage = job.Apps.Any(a => a.Warning is not null) ? "Há app com erro"
+                : job.Tests.Values.Any(t => !t.Ok) ? "Há testes falhando"
+                : job.Check is { Clean: false } ? "Merge com conflito"
+                : job.Apps.Count > 0 ? "Rodando" : "Concluído";
             await FinishAsync(job, "done");
         }
         catch (Exception e)
         {
             Line("ERRO: " + e.Message); job.Stage = e.Message;
-            if (job.Apps.Count < job.Projects.Length) { runner.StopAll(); job.Apps.Clear(); } // não deixa app órfão de um teste que falhou
+            if (job.State == "running") { runner.StopAll(); job.Apps.Clear(); } // não deixa app órfão de um teste que falhou
             job.Close("error");
             await FinishAsync(job, "error");
         }
@@ -198,7 +211,7 @@ public sealed partial class TestJobService(ConfigStore store, WorktreeService wo
     }
 
     /// <summary>N1 (merge-tree) + N2 (merge real em worktree efêmero) + N3 (build do resultado). Efêmero é apagado ao fim.</summary>
-    private async Task MergePhaseAsync(TestJob job, string mirror, string msbuild, Action<string> line)
+    private async Task MergePhaseAsync(TestJob job, string mirror, Action<string> line)
     {
         job.Stage = $"Simulando merge com {job.Target}"; line($"> N1 merge-tree {job.Branch} + {job.Target}");
         job.Check = await merges.CheckAsync(mirror, job.Branch, job.Target!, default);
@@ -213,21 +226,25 @@ public sealed partial class TestJobService(ConfigStore store, WorktreeService wo
             var wt = await worktrees.EnsureAsync(mid, mirror, job.Sha, default);
             await GitCli.RunAsync(wt, default, "-c", "user.name=PRTester", "-c", "user.email=prtester@local", "merge", "--no-commit", "--no-ff", targetSha);
 
+            var builder = new ProjectBuilder(wt, line);
             foreach (var name in job.Projects)
             {
-                var proj = WorktreeService.FindProject(wt, name);
-                if (proj is null) { job.MergeResults[name] = "projeto ausente"; continue; }
-                var sln = wt + "\\";
+                var path = WorktreeService.FindProject(wt, name);
+                if (path is null) { job.MergeResults[name] = "projeto ausente"; continue; }
+                var p = ProjectInspector.Read(path);
                 job.Stage = $"Build pós-merge ({name})"; line($"> N3 build pós-merge {name}");
-                var ok = await ProcRunner.RunLinesAsync(msbuild, [proj, "/t:Restore", "/p:RestoreRecursive=true", "/p:RestorePackagesConfig=true", $"/p:SolutionDir={sln}", "/v:minimal", "/nologo", MsBuildLocator.VsProp(msbuild)], wt, line, default) == 0
-                      && await ProcRunner.RunLinesAsync(msbuild, [proj, "/t:Build", "/p:Configuration=Debug", $"/p:SolutionDir={sln}", "/m", "/v:minimal", "/nologo", MsBuildLocator.VsProp(msbuild)], wt, line, default) == 0;
-                job.MergeResults[name] = ok ? "built" : "error";
+                var ok = await builder.RestoreAsync(p) && await builder.BuildAsync(p);
+                if (ok && p.Kind == "test")
+                {
+                    job.Stage = $"Testes pós-merge ({name})";
+                    job.MergeResults[name] = (await builder.TestAsync(p)).Ok ? "built" : "tests-failed";
+                }
+                else job.MergeResults[name] = ok ? "built" : "error";
             }
-        }
-        catch (InvalidOperationException e) { line("! merge: " + e.Message); job.MergeResults["merge"] = "error"; }
+        }        catch (InvalidOperationException e) { line("! merge: " + e.Message); job.MergeResults["merge"] = "error"; }
         finally { await worktrees.RemoveAsync(mid, mirror, default); }
     }
 
-    [GeneratedRegex(@"^[A-Za-z0-9._-]+$")]
+    [GeneratedRegex(@"^[A-Za-z0-9._][A-Za-z0-9._ -]*$")]
     private static partial Regex ProjectName();
 }

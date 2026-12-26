@@ -87,6 +87,12 @@ export default function App() {
   const [catalog, setCatalog] = useState<string[]>([]);
   const [projects, setProjects] = useState<string[]>([]);
   const [newProject, setNewProject] = useState('');
+  type Found = { name: string; path: string; kind: string; framework?: string | null };
+  const [found, setFound] = useState<Found[]>([]);
+  const [discovering, setDiscovering] = useState(false);
+  const [discoverNote, setDiscoverNote] = useState<string>();
+  const kindText: Record<string, string> = { web: 'web', desktop: 'desktop', console: 'console', worker: 'worker', library: 'biblioteca', test: 'testes', mobile: 'mobile' };
+  const usable = (list: Found[]) => [...new Set(list.filter((p) => p.kind !== 'library' && p.kind !== 'mobile' && /^[A-Za-z0-9._][A-Za-z0-9._ -]*$/.test(p.name)).map((p) => p.name))];
   const saveCatalog = (list: string[]) => run(async () => {
     if (!repo) return;
     const saved = await api<string[]>('/api/projects', { repoId: repo.id, projects: list });
@@ -160,7 +166,7 @@ export default function App() {
   const selectRepo = async (r: Repo, list: string[]) => {
     setRepo(r); setUrl(r.url); setResolved(undefined);
     setCatalog(list); setProjects(list.slice(0, 1));
-    setBranches([]); setBranch(null); setNotice(undefined); setJob(undefined); setRunError(undefined);
+    setBranches([]); setBranch(null); setFound([]); setDiscoverNote(undefined); setNotice(undefined); setJob(undefined); setRunError(undefined);
     await loadBranches(r);
   };
   const switchRepo = (id: string | null) => {
@@ -224,6 +230,32 @@ export default function App() {
     } catch (e) { setRunError(String((e as Error).message)); }
     finally { setRunning(false); }
   };
+
+  // Lê os .csproj do branch; acrescenta à lista os que ainda não estão (bibliotecas ficam de fora: o build já as compila).
+  const discover = useCallback(async (r: Repo, b: string, current: string[]) => {
+    setDiscovering(true); setDiscoverNote(undefined);
+    try {
+      const list = await api<Found[]>(`/api/projects/discover?repoId=${encodeURIComponent(r.id)}&branch=${encodeURIComponent(b)}`);
+      if (activeRepo.current !== r.id) return;
+      setFound(list);
+      const added = usable(list).filter((n) => !current.includes(n));
+      // Lista vazia: preenche sozinho. Lista já montada: só sugere.
+      if (added.length && current.length === 0) {
+        const saved = await api<string[]>('/api/projects', { repoId: r.id, projects: added });
+        setCatalog(saved); setProjects((p) => p.length ? p : saved.slice(0, 1));
+        setConfig((c) => c && { ...c, repos: c.repos.map((x) => x.id === r.id ? { ...x, projects: saved } : x) });
+      }
+      setDiscoverNote(!added.length ? (list.length ? 'Nenhum projeto novo neste branch.' : 'Nenhum .csproj neste branch.')
+        : current.length === 0 ? `${added.length} projeto(s) adicionado(s).` : `${added.length} projeto(s) fora da lista: clique para adicionar.`);
+    } catch (e) { setDiscoverNote(String((e as Error).message)); }
+    finally { setDiscovering(false); }
+  }, []);
+  // Repositório sem lista: descobre sozinho.
+  useEffect(() => {
+    if (repo && branch && catalog.length === 0 && !branches.find((b) => b.name === branch)?.localOnly) discover(repo, branch, []);
+    // roda quando o repositório ou o branch mudam
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [repoId, branch]);
 
   const data = useMemo(() => branches.map((b) => ({
     value: b.name,
@@ -304,6 +336,7 @@ export default function App() {
                     ? <Text size="sm">Vou reaproveitar este clone, sem baixar nada de novo e sem alterá-lo.</Text>
                     : <Text size="sm" c="dimmed">Ainda não há clone. Pasta sugerida abaixo; vou baixar o repositório (~1,4 GB) nela.</Text>}
                   <TextInput value={folder} onChange={(e) => setFolder(e.currentTarget.value)} />
+                  <Text size="xs" c="dimmed">Compilar e testar executa código deste repositório na sua máquina: cadastre só repositórios em que você confia.</Text>
                   {clone && (
                     <Stack gap={4}>
                       <Progress value={clone.percent ?? 100} animated={clone.percent == null} />
@@ -351,10 +384,24 @@ export default function App() {
 
           <Card withBorder><Stack>
             <Text size="xs" c="dimmed" tt="uppercase">3 · Projetos (sempre pelo menos 1)</Text>
-            {catalog.length === 0 && <Text size="sm" c="dimmed">Nenhum projeto cadastrado. Informe o nome do .csproj (sem extensão) abaixo.</Text>}
+            {catalog.length === 0 && <Text size="sm" c="dimmed">{discovering ? 'Procurando projetos no branch…' : 'Nenhum projeto na lista. Use "Descobrir projetos" ou informe o nome do .csproj.'}</Text>}
             <Chip.Group multiple value={projects} onChange={onProjects}>
-              <Group>{catalog.map((p) => <Chip key={p} value={p}>{p}</Chip>)}</Group>
+              <Group>{catalog.map((p) => {
+                const info = found.find((f) => f.name === p);
+                return <Chip key={p} value={p}>{p}{info ? ` · ${kindText[info.kind] ?? info.kind}` : ''}</Chip>;
+              })}</Group>
             </Chip.Group>
+            <Group gap="xs">
+              <Button size="xs" variant="light" loading={discovering} disabled={!repo || !branch} onClick={() => repo && branch && discover(repo, branch, catalog)}>Descobrir projetos do branch</Button>
+              {discoverNote && <Text size="xs" c="dimmed">{discoverNote}</Text>}
+            </Group>
+            {catalog.length > 0 && usable(found).some((n) => !catalog.includes(n)) && (
+              <Group gap={6}>
+                {usable(found).filter((n) => !catalog.includes(n)).map((n) => (
+                  <Button key={n} size="compact-xs" variant="default" onClick={() => saveCatalog([...catalog, n])}>+ {n} · {kindText[found.find((f) => f.name === n)!.kind]}</Button>
+                ))}
+              </Group>
+            )}
             <Group align="end" gap="xs">
               <TextInput size="xs" label="Adicionar projeto" placeholder="MeuProjeto.Web" value={newProject} onChange={(e) => setNewProject(e.currentTarget.value)} />
               <Button size="xs" variant="light" disabled={!newProject.trim()} onClick={async () => { const n = newProject.trim(); await saveCatalog([...catalog, n]); setProjects((p) => [...p, n]); setNewProject(''); }}>Adicionar</Button>

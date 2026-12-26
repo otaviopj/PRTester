@@ -4,7 +4,7 @@ import { Copy } from './JobPanel';
 
 type Entry = { id: string; at: string; repoId: string; branch: string; sha: string; target?: string | null; projects: string[]; outcome: string; seconds: number; report: string };
 
-const color = (outcome: string) => outcome === 'subiu' ? 'teal' : outcome === 'FALHOU' ? 'red' : 'orange';
+const color = (outcome: string) => outcome === 'subiu' || outcome === 'compilou' ? 'teal' : outcome === 'FALHOU' ? 'red' : 'orange';
 
 export default function History() {
   const [items, setItems] = useState<Entry[]>();
@@ -24,7 +24,7 @@ export default function History() {
           <Accordion.Item key={e.id} value={e.id}>
             <Accordion.Control>
               <Group gap="xs">
-                <Badge color={color(e.outcome)}>{e.outcome === 'FALHOU' ? 'Falhou' : e.outcome === 'subiu' ? 'Subiu' : 'Com alertas'}</Badge>
+                <Badge color={color(e.outcome)}>{e.outcome === 'FALHOU' ? 'Falhou' : e.outcome === 'subiu' ? 'Subiu' : e.outcome === 'compilou' ? 'Compilou' : 'Com alertas'}</Badge>
                 <Text size="sm" fw={500}>{e.branch}{e.target ? ` → ${e.target}` : ''}</Text>
               </Group>
               <Text size="xs" c="dimmed">{new Date(e.at).toLocaleString('pt-BR')} · {e.repoId} · {e.sha} · {e.projects.join(', ')} · {Math.round(e.seconds)}s</Text>

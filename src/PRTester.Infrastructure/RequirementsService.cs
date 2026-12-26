@@ -31,7 +31,7 @@ public sealed class RequirementsService(ConfigStore store)
         return
         [
             new("Git", "Baixar e comparar branches", git is not null, true, git, "https://git-scm.com/download/win", "winget install --id Git.Git -e"),
-            new("MSBuild (Visual Studio ou Build Tools)", "Compilar os projetos", msbuild is not null, true, msbuild, BuildToolsUrl, BuildToolsCommand),
+            new("MSBuild (Visual Studio ou Build Tools)", "Compilar projetos .NET Framework", msbuild is not null, true, msbuild, BuildToolsUrl, BuildToolsCommand),
             new("Ferramentas de build web", "Compilar ASP.NET (.NET Framework)", web is not null, false, web is null ? "Workload \"ASP.NET e desenvolvimento Web\" ausente" : null, BuildToolsUrl, BuildToolsCommand),
             new(".NET Framework Developer Pack", "Referências para compilar net4x", frameworks.Count > 0, false, frameworks.Count > 0 ? string.Join(", ", frameworks) : null, DevPackUrl, DevPackCommand),
             new("IIS Express", "Subir projetos web", iis is not null, false, iis, "https://www.microsoft.com/download/details.aspx?id=48264", null),
