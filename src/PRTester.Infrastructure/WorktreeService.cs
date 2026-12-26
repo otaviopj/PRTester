@@ -29,6 +29,24 @@ public sealed class WorktreeService(ConfigStore store)
         return path;
     }
 
+    /// <summary>
+    /// Apaga Conexao.xml de qualquer pasta bin: é ignorado pelo git, então reset/clean não removem e o perfil de banco
+    /// do teste anterior (inclusive Produção) seria reaproveitado. O build ou o RunService recria.
+    /// </summary>
+    public void PurgeRuntimeConfig(string repoId)
+    {
+        var path = PathFor(repoId);
+        if (!File.Exists(Path.Combine(path, Marker))) return;
+        var options = new EnumerationOptions { RecurseSubdirectories = true, AttributesToSkip = FileAttributes.ReparsePoint, MatchCasing = MatchCasing.CaseInsensitive };
+        foreach (var f in Directory.EnumerateFiles(path, "Conexao.xml", options).ToList())
+        {
+            var parts = Path.GetRelativePath(path, f).Split(Path.DirectorySeparatorChar);
+            if (!parts.Contains("bin", StringComparer.OrdinalIgnoreCase)) continue;
+            File.SetAttributes(f, FileAttributes.Normal);
+            File.Delete(f);
+        }
+    }
+
     /// <summary>Remove worktree efêmero (só com marcador). Apaga a pasta mesmo se o git falhar.</summary>
     public async Task RemoveAsync(string repoId, string mirrorPath, CancellationToken ct)
     {

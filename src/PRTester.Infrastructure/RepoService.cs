@@ -35,12 +35,22 @@ public sealed class RepoService(ConfigStore store)
             throw new InvalidOperationException($"O origin da pasta ({origin}) não corresponde à URL informada.");
 
         var name = RepoUrl.NameFrom(url);
-        var id = name;
+        var id = RepoUrl.IdFor(url, (await store.LoadAsync(ct)).Repos);
         var mirror = Path.Combine(store.DataRoot, "repos", id + ".git");
         await EnsureMirrorAsync(origin, sourcePath, mirror, ct);
 
         var repo = new RepoConfig(id, name, origin, sourcePath, mirror);
-        await store.UpdateAsync(c => c with { Repos = [.. c.Repos.Where(r => r.Id != id), repo], LastRepoId = id }, ct);
+        await store.UpdateAsync(c =>
+        {
+            // Config antiga tinha uma lista global: fixa em cada repo já cadastrado antes de entrar um novo.
+            var global = c.Projects ?? [];
+            var others = c.Repos.Where(r => r.Id != id).Select(r => r with { Projects = r.Projects ?? [.. global] });
+            var previous = c.Repos.FirstOrDefault(r => r.Id == id);
+            // Recadastro mantém a lista do repo; o primeiro repo herda a global; os demais começam vazios.
+            List<string> projects = previous is not null ? previous.Projects ?? [.. global] : c.Repos.Count == 0 ? [.. global] : [];
+            repo = repo with { Projects = projects };
+            return c with { Repos = [.. others, repo], LastRepoId = id };
+        }, ct);
         return repo;
     }
 

@@ -123,7 +123,8 @@ app.MapPost("/api/repos/resolve", async (UrlRequest req, RepoService repos, Conf
     var cfg = await s.LoadAsync(ct);
     return Results.Ok(new
     {
-        defaultFolder = Path.Combine(cfg.DefaultCloneRoot, RepoUrl.NameFrom(req.Url)),
+        // Pasta já ocupada por outro repositório homônimo: sugere "dono-nome".
+        defaultFolder = RepoUrl.CloneFolderFor(req.Url, cfg.DefaultCloneRoot),
         candidates = await repos.FindExistingClonesAsync(req.Url, ct),
     });
 });
@@ -262,14 +263,19 @@ app.MapPost("/api/projects", async (ProjectsRequest req, ConfigStore s, Cancella
     var names = req.Projects.Select(p => p.Trim()).Where(p => p.Length > 0).Distinct().ToList();
     if (names.Any(p => !System.Text.RegularExpressions.Regex.IsMatch(p, @"^[A-Za-z0-9._-]+$")))
         return Results.BadRequest(new { error = "Nome de projeto inválido (use letras, números, ponto, hífen)." });
-    await s.UpdateAsync(c => c with { Projects = names }, ct);
+    if ((await s.LoadAsync(ct)).Repos.All(r => r.Id != req.RepoId)) return Results.NotFound(new { error = "Repositório não cadastrado." });
+    await s.UpdateAsync(c => c with { Repos = [.. c.Repos.Select(r => r.Id == req.RepoId ? r with { Projects = names } : r)] }, ct);
     return Results.Ok(names);
 });
 app.MapPost("/api/stop", async (RunService run, TestJobService jobs, WorktreeService wt, ConfigStore s, CancellationToken ct) =>
 {
     run.StopAll();
     if (!jobs.IsBusy)
-        foreach (var r in (await s.LoadAsync(ct)).Repos) await wt.RemoveAsync(r.Id + "-merge", r.MirrorPath, ct);
+        foreach (var r in (await s.LoadAsync(ct)).Repos)
+        {
+            wt.PurgeRuntimeConfig(r.Id);
+            await wt.RemoveAsync(r.Id + "-merge", r.MirrorPath, ct);
+        }
     return Results.Ok();
 });
 
@@ -278,7 +284,7 @@ app.Run();
 
 internal sealed record UrlRequest(string Url);
 internal sealed record JobRequest(string RepoId, string Branch, string[] Projects, string? Target = null, string? ProfileId = null, bool? ConfirmProd = null);
-internal sealed record ProjectsRequest(string[] Projects);
+internal sealed record ProjectsRequest(string RepoId, string[] Projects);
 internal sealed record RefreshRequest(string RepoId);
 internal sealed record MergeRequest(string RepoId, string Branch, string Target);
 internal sealed record CloneRequest(string Url, string Folder);

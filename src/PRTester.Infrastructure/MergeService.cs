@@ -1,5 +1,3 @@
-using System.Text;
-
 namespace PRTester.Infrastructure;
 
 public sealed record ConflictFile(string Path, string LastAuthor, string? Url = null);
@@ -52,26 +50,4 @@ public sealed class MergeService
 
     private static string EscapePath(string p) => string.Join("/", p.Split('/').Select(Uri.EscapeDataString));
 
-    /// <summary>Relatório copiável para o dev responsável.</summary>
-    public static string Report(MergeCheck m, IReadOnlyDictionary<string, string>? isolated, IReadOnlyDictionary<string, string>? merged,
-        string? branchSha = null, string? targetSha = null, string? fetchWarning = null)
-    {
-        var sb = new StringBuilder();
-        sb.AppendLine($"# Teste de merge: `{m.Branch}` → `{m.Target}`");
-        sb.AppendLine();
-        if (m.BranchUrl is not null) sb.AppendLine($"- Branch: {m.BranchUrl}");
-        if (branchSha is not null) sb.AppendLine($"- Commit testado: `{m.Branch}` @ `{branchSha[..Math.Min(10, branchSha.Length)]}`" + (targetSha is not null ? $" · `{m.Target}` @ `{targetSha[..Math.Min(10, targetSha.Length)]}`" : ""));
-        if (fetchWarning is not null) sb.AppendLine($"- ⚠ {fetchWarning}");
-        sb.AppendLine($"- Resultado do merge: **{(m.Clean ? "sem conflito" : "COM CONFLITO")}**");
-        sb.AppendLine($"- `{m.Branch}` está {m.Ahead} commit(s) à frente e {m.Behind} atrás de `{m.Target}`.");
-        if (isolated is { Count: > 0 }) { sb.AppendLine("- Branch isolado: " + string.Join(", ", isolated.Select(kv => $"{kv.Key}={kv.Value}"))); }
-        if (merged is { Count: > 0 }) { sb.AppendLine("- Após merge (build): " + string.Join(", ", merged.Select(kv => $"{kv.Key}={kv.Value}"))); }
-        if (!m.Clean)
-        {
-            sb.AppendLine().AppendLine("## Arquivos em conflito");
-            foreach (var c in m.Conflicts) sb.AppendLine($"- `{c.Path}` (último autor no branch: {c.LastAuthor})" + (c.Url is null ? "" : $" {c.Url}"));
-            sb.AppendLine().AppendLine($"Sugestão: atualizar o branch com `{m.Target}` (`git merge {m.Target}`) e resolver os arquivos acima.");
-        }
-        return sb.ToString();
-    }
 }

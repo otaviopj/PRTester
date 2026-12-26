@@ -5,7 +5,7 @@ using System.Net.Sockets;
 
 namespace PRTester.Infrastructure;
 
-public sealed record RunningApp(string Project, string Kind, int Pid, string? Url, string? HttpsUrl = null);
+public sealed record RunningApp(string Project, string Kind, int Pid, string? Url, string? HttpsUrl = null, string? Warning = null);
 
 /// <summary>Sobe os projetos compilados: web via IIS Express (porta livre 51000–51999), WPF direto. Nada de shell livre.</summary>
 public sealed class RunService
@@ -21,8 +21,10 @@ public sealed class RunService
         {
             if (profile is not null)
             {
+                var applied = 0;
                 foreach (var f in new[] { Path.Combine(dir, "Conexao.xml"), Path.Combine(dir, "bin", "Conexao.xml") })
-                    ProfileStore.ApplyOverlay(f, profile);
+                    if (ProfileStore.ApplyOverlay(f, profile)) applied++;
+                if (applied == 0) throw ProfileNotApplied(projectName, profile);
                 log($"> banco: perfil '{profile.Name}' ({profile.Env})");
             }
             return await StartWebAsync(projectName, dir, log, ct);
@@ -56,17 +58,45 @@ public sealed class RunService
         p.BeginOutputReadLine(); p.BeginErrorReadLine();
 
         var url = $"http://localhost:{port}/";
-        using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(5) };
-        for (var i = 0; i < 60 && !p.HasExited; i++)
+        var warning = await ProbeAsync(url, p, ct);
+        if (p.HasExited) throw new InvalidOperationException($"IIS Express encerrou (código {p.ExitCode}).");
+        if (warning is not null) log($"! {name}: {warning}");
+        var app = new RunningApp(name, "web", p.Id, url, sslPort is null ? null : $"https://localhost:{sslPort}/", warning);
+        _running[p.Id] = (app, p);
+        return app;
+    }
+
+    private static InvalidOperationException ProfileNotApplied(string project, DbProfile p) => new(
+        $"Perfil de banco '{p.Name}' não aplicado em {project}: não há Conexao.xml com <Produto>. O app não foi iniciado para não usar outro banco; desmarque o perfil se o projeto não usa banco.");
+
+    /// <summary>
+    /// Espera o app responder. Devolve null se saudável ou o aviso (HTTP 5xx / sem resposta). Redirect só é seguido no mesmo
+    /// host e porta; redirect para fora (login externo, https) conta como no ar.
+    /// </summary>
+    public static async Task<string?> ProbeAsync(string url, Process? proc, CancellationToken ct, TimeSpan? limit = null)
+    {
+        using var http = new HttpClient(new HttpClientHandler { AllowAutoRedirect = false }) { Timeout = TimeSpan.FromSeconds(60) };
+        var start = Stopwatch.StartNew();
+        var max = limit ?? TimeSpan.FromSeconds(120);
+        var current = new Uri(url);
+        var hops = 0;
+        while (start.Elapsed < max && proc?.HasExited != true)
         {
-            try { using var _ = await http.GetAsync(url, ct); break; }
+            try
+            {
+                using var r = await http.GetAsync(current, ct);
+                var code = (int)r.StatusCode;
+                if (code is >= 300 and < 400 && r.Headers.Location is { } loc && hops++ < 5)
+                {
+                    var next = new Uri(current, loc);
+                    if (next.Scheme == current.Scheme && next.Authority == current.Authority) { current = next; continue; }
+                }
+                return code >= 500 ? $"a página respondeu HTTP {code}" : null;
+            }
             catch (HttpRequestException) { await Task.Delay(1000, ct); }
             catch (TaskCanceledException) when (!ct.IsCancellationRequested) { }
         }
-        if (p.HasExited) throw new InvalidOperationException($"IIS Express encerrou (código {p.ExitCode}).");
-        var app = new RunningApp(name, "web", p.Id, url, sslPort is null ? null : $"https://localhost:{sslPort}/");
-        _running[p.Id] = (app, p);
-        return app;
+        return $"não respondeu em {max.TotalSeconds:0}s";
     }
 
     /// <summary>Config do IIS Express com site único (http + https na faixa 44300–44399, que usa o certificado de desenvolvimento). Null se não der.</summary>
@@ -114,7 +144,11 @@ public sealed class RunService
             if (seed is not null) { File.Copy(seed, target); log("> Conexao.xml copiada de outro projeto do branch (padrão do branch)"); }
             else log("! Conexao.xml não encontrada; o app pode pedir configuração.");
         }
-        if (profile is not null) { ProfileStore.ApplyOverlay(target, profile); log($"> banco: perfil '{profile.Name}' ({profile.Env})"); }
+        if (profile is not null)
+        {
+            if (!ProfileStore.ApplyOverlay(target, profile)) throw ProfileNotApplied(name, profile);
+            log($"> banco: perfil '{profile.Name}' ({profile.Env})");
+        }
         var p = Process.Start(new ProcessStartInfo(exe) { UseShellExecute = false, WorkingDirectory = outDir })
             ?? throw new InvalidOperationException("App não iniciou.");
         var app = new RunningApp(name, "desktop", p.Id, null);
@@ -125,7 +159,11 @@ public sealed class RunService
     public void StopAll()
     {
         foreach (var (_, v) in _running)
-            try { if (!v.Proc.HasExited) v.Proc.Kill(true); } catch (InvalidOperationException) { }
+            try
+            {
+                if (!v.Proc.HasExited) { v.Proc.Kill(true); v.Proc.WaitForExit(5000); } // espera soltar os arquivos antes do build
+            }
+            catch (InvalidOperationException) { }
         _running.Clear();
     }
 

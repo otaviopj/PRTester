@@ -1,10 +1,10 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Alert, AppShell, Badge, Button, Card, Chip, Group, Loader, NavLink, Progress, SegmentedControl, Select, Stack, Text, TextInput, Title } from '@mantine/core';
 import { IconCheck, IconFlask, IconPlayerPlay, IconSettings } from '@tabler/icons-react';
 import Settings, { type Profile, envColor } from './Settings';
 
 type Branch = { name: string; sha: string; lastCommit: string; author: string; isCurrent: boolean; localOnly?: boolean };
-type Repo = { id: string; name: string; url: string; sourcePath: string; mirrorPath: string };
+type Repo = { id: string; name: string; url: string; sourcePath: string; mirrorPath: string; projects?: string[] | null };
 type Config = { repos: Repo[]; lastRepoId?: string; lastBranch?: string; defaultCloneRoot: string; projects?: string[] };
 type Resolve = { defaultFolder: string; candidates: { path: string; origin: string }[] };
 
@@ -74,8 +74,10 @@ export default function App() {
   const [projects, setProjects] = useState<string[]>([]);
   const [newProject, setNewProject] = useState('');
   const saveCatalog = (list: string[]) => run(async () => {
-    const saved = await api<string[]>('/api/projects', { projects: list });
+    if (!repo) return;
+    const saved = await api<string[]>('/api/projects', { repoId: repo.id, projects: list });
     setCatalog(saved); setProjects((p) => p.filter((x) => saved.includes(x)));
+    setConfig((c) => c && { ...c, repos: c.repos.map((r) => r.id === repo.id ? { ...r, projects: saved } : r) });
   });
   const [view, setView] = useState<'test' | 'settings'>('test');
   const [profiles, setProfiles] = useState<Profile[]>([]);
@@ -85,9 +87,13 @@ export default function App() {
   useEffect(() => { loadProfiles(); }, [loadProfiles]);
   const profile = profiles.find((p) => p.id === profileId);
 
+  const activeRepo = useRef<string>(undefined); // descarta respostas de um repositório que já não está selecionado
   const loadBranches = useCallback(async (r: Repo, preferred?: string) => {
+    activeRepo.current = r.id;
     const b = await api<Branch[]>(`/api/branches?repoId=${encodeURIComponent(r.id)}`);
+    if (activeRepo.current !== r.id) return;
     setBranches(b);
+    setTarget((cur) => cur && b.some((x) => x.name === cur) ? cur : ['develop', 'main', 'master'].find((n) => b.some((x) => x.name === n)) ?? null);
     // Não sobrescreve a escolha do usuário feita enquanto a lista carregava (fetch deixa o carregamento lento).
     setBranch((cur) => cur && b.some((x) => x.name === cur) ? cur
       : preferred && b.some((x) => x.name === preferred) ? preferred : (b.find((x) => x.isCurrent)?.name ?? b[0]?.name ?? null));
@@ -100,6 +106,7 @@ export default function App() {
     setRefreshing(true);
     try {
       const res = await api<{ branches: Branch[]; warning?: string }>('/api/branches/refresh', { repoId: r.id });
+      if (activeRepo.current !== r.id) return;
       const before = new Map(current.map((b) => [b.name, b.sha]));
       const moved = watch.filter((n): n is string => !!n).filter((n) => {
         const now = res.branches.find((b) => b.name === n)?.sha;
@@ -122,15 +129,36 @@ export default function App() {
   useEffect(() => {
     api<Config>('/api/config').then(async (c) => {
       setConfig(c);
-      setCatalog(c.projects ?? []); setProjects((c.projects ?? []).slice(0, 1));
       const last = c.repos.find((r) => r.id === c.lastRepoId) ?? c.repos[0];
-      if (last) { setRepo(last); setUrl(last.url); await loadBranches(last, c.lastBranch); }
+      if (last) {
+        const list = last.projects ?? c.projects ?? [];
+        setCatalog(list); setProjects(list.slice(0, 1));
+        setRepo(last); setUrl(last.url); await loadBranches(last, c.lastBranch);
+      }
     }).catch((e) => setError(String(e.message ?? e)));
   }, [loadBranches]);
 
   const run = async (fn: () => Promise<void>) => {
     setBusy(true); setError(undefined);
     try { await fn(); } catch (e) { setError(String((e as Error).message)); } finally { setBusy(false); }
+  };
+
+  const selectRepo = async (r: Repo, list: string[]) => {
+    setRepo(r); setUrl(r.url); setResolved(undefined);
+    setCatalog(list); setProjects(list.slice(0, 1));
+    setBranches([]); setBranch(null); setNotice(undefined); setJob(undefined); setRunError(undefined);
+    await loadBranches(r);
+  };
+  const switchRepo = (id: string | null) => {
+    const r = config?.repos.find((x) => x.id === id);
+    if (r && r.id !== repo?.id) run(() => selectRepo(r, r.projects ?? config?.projects ?? []));
+  };
+  // Depois de cadastrar, relê a config (lista de repositórios e projetos de cada um).
+  const openRegistered = async (r: Repo) => {
+    const c = await api<Config>('/api/config');
+    setConfig(c);
+    const saved = c.repos.find((x) => x.id === r.id) ?? r;
+    await selectRepo(saved, saved.projects ?? []);
   };
 
   const resolve = () => run(async () => {
@@ -140,9 +168,7 @@ export default function App() {
   });
 
   const register = () => run(async () => {
-    const r = await api<Repo>('/api/repos', { url, sourcePath: folder });
-    setRepo(r); setResolved(undefined);
-    await loadBranches(r);
+    await openRegistered(await api<Repo>('/api/repos', { url, sourcePath: folder }));
   });
 
   const [clone, setClone] = useState<{ percent?: number | null; message: string }>();
@@ -156,12 +182,11 @@ export default function App() {
       setClone(j);
     }
     if (j.state === 'error') throw new Error(j.message);
-    const r = await api<Repo>('/api/repos', { url, sourcePath: folder });
-    setRepo(r); setResolved(undefined); setClone(undefined);
-    await loadBranches(r);
+    setClone(undefined);
+    await openRegistered(await api<Repo>('/api/repos', { url, sourcePath: folder }));
   });
 
-  type Job = { id: string; branch: string; sha: string; targetSha?: string; fetchWarning?: string; state: string; stage: string; percent?: number | null; elapsedSeconds: number; results: Record<string, string>; apps?: { project: string; kind: string; pid: number; url: string | null; httpsUrl?: string | null }[]; log: string[] };
+  type Job = { id: string; branch: string; sha: string; targetSha?: string; fetchWarning?: string; state: string; stage: string; percent?: number | null; elapsedSeconds: number; results: Record<string, string>; apps?: { project: string; kind: string; pid: number; url: string | null; httpsUrl?: string | null; warning?: string | null }[]; log: string[] };
   type MergeChk = { clean: boolean; ahead: number; behind: number; conflicts: { path: string; lastAuthor: string; url?: string | null }[]; details: string; branchUrl?: string | null };
   const [chk, setChk] = useState<MergeChk>();
   useEffect(() => {
@@ -233,6 +258,10 @@ export default function App() {
         <Stack maw={760}>
           <Card withBorder><Stack>
             <Text size="xs" c="dimmed" tt="uppercase">1 · Repositório e branches</Text>
+            {(config?.repos.length ?? 0) > 0 && (
+              <Select label="Repositório" allowDeselect={false} disabled={running || busy} value={repo?.id ?? null} onChange={switchRepo}
+                data={config?.repos.map((r) => ({ value: r.id, label: r.id })) ?? []} />
+            )}
             <Group align="end" wrap="nowrap">
               <TextInput style={{ flex: 1 }} label="Link do repositório" placeholder="https://github.com/org/repo.git" value={url} onChange={(e) => { setUrl(e.currentTarget.value); setResolved(undefined); }} />
               <Button onClick={resolve} loading={busy} disabled={!url.trim()} variant="light">Localizar</Button>
@@ -335,9 +364,10 @@ export default function App() {
                     <Button component="a" href={a.url} target="_blank" size="xs" variant="light">{a.project} · HTTP ({a.url})</Button>
                     {a.httpsUrl && <Button component="a" href={a.httpsUrl} target="_blank" size="xs" variant="light" color="teal">{a.project} · HTTPS ({a.httpsUrl})</Button>}
                   </> : <Text size="xs">janela aberta (pid {a.pid})</Text>}
+                  {a.warning && <Text size="xs" c="orange">Atenção: {a.warning}</Text>}
                 </Group>
               ))}
-              {job.state === 'done' && (stopped
+              {!running && !!job.apps?.length && (stopped
                 ? <Alert color="teal" py={4}>Tudo parado: aplicativos encerrados.</Alert>
                 : <Button size="xs" color="red" variant="light" w="fit-content" loading={stopping} onClick={async () => {
                     setStopping(true);
@@ -345,7 +375,7 @@ export default function App() {
                   }}>Parar tudo (encerrar aplicativos)</Button>)}
               {job.report && (
                 <Stack gap={4}>
-                  <Text size="xs" c="dimmed">Relatório (copie e envie ao dev):</Text>
+                  <Text size="xs" c="dimmed">Relatório do teste (revise, copie e envie ao dev):</Text>
                   <Text component="pre" size="xs" ff="monospace" style={{ whiteSpace: 'pre-wrap', margin: 0 }}>{job.report}</Text>
                   <Button size="xs" variant="light" w="fit-content" onClick={() => navigator.clipboard.writeText(job.report ?? '')}>Copiar</Button>
                 </Stack>

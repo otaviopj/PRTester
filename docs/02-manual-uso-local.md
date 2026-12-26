@@ -27,8 +27,10 @@ Uso diário: atalho **PRTester** na área de trabalho (ver `01-instalacao.md`). 
 ## 3. Primeiro uso
 1. Cole o link do repositório (`https://github.com/acme/demo.git`) → **Localizar**.
 2. Clone encontrado → **Usar este clone** (nada é baixado nem alterado nele).
-   Sem clone → **Baixar nesta pasta** (sugestão `Documents\Repos\<projeto>`; barra de progresso real; exige 3 GB livres).
+   Sem clone → **Baixar nesta pasta** (sugestão `Documents\Repos\<projeto>`, ou `<dono>-<projeto>` se a pasta já estiver ocupada; barra de progresso real; exige 3 GB livres).
 3. O PRTester cria um espelho em `%LOCALAPPDATA%\PRTester\repos\` (só leitura sobre o seu clone).
+
+4. **Vários repositórios:** cadastre quantos quiser e alterne no campo **Repositório**. Cada um tem sua própria lista de projetos, espelho e pasta de trabalho. Repositórios de donos diferentes com o mesmo nome não se misturam. Ainda é **um teste por vez**: executar em outro repositório encerra o anterior (execução simultânea **[planejado]**).
 
 ## 4. Testar uma demanda
 1. **Branch a testar**: lista do mais recente para o mais antigo; digite para buscar. `[só local]` = existe só no seu clone.
@@ -36,7 +38,7 @@ Uso diário: atalho **PRTester** na área de trabalho (ver `01-instalacao.md`). 
 3. **Projetos**: marque 1 ou mais (sempre ≥ 1).
 4. **Executar teste**. Etapas: worktree → restore → build → iniciar.
 5. Web: botão **Abrir http://localhost:5xxxx/** (porta livre 51000–51999). WPF: a janela abre sozinha.
-6. **Parar tudo** encerra os apps. Novo teste também encerra o anterior. Mantém a pasta de trabalho principal (bin/obj), então rodar de novo é rápido; só apaga o worktree temporário de merge, se tiver sobrado. Para liberar espaço use Ajustes → Armazenamento.
+6. **Parar tudo** encerra os apps. Novo teste também encerra o anterior, **antes** de compilar (app aberto travaria os arquivos). Se o teste falhar no meio, os apps que ele já tinha aberto são encerrados. Mantém a pasta de trabalho principal (bin/obj), então rodar de novo é rápido; só apaga o worktree temporário de merge, se tiver sobrado. Para liberar espaço use Ajustes → Armazenamento.
 7. Todo teste faz **fetch** antes: usa o commit mais recente do branch e do destino. Os dois SHAs aparecem no card e no relatório. Sem rede, segue com aviso "pode estar desatualizado".
 9. A versão instalada aparece no rodapé do menu lateral; **Buscar atualização** consulta o GitHub na hora.
 8. Ao abrir a tela, a lista faz fetch sozinha; se o branch escolhido ganhou commits, aparece aviso azul. Botão **Atualizar lista (fetch)** força.
@@ -44,13 +46,17 @@ Uso diário: atalho **PRTester** na área de trabalho (ver `01-instalacao.md`). 
 
 **Projetos web:** cada projeto aparece com dois botoes, `HTTP` e `HTTPS`, com o nome do projeto e a URL. O HTTPS usa o certificado de desenvolvimento do IIS Express (confie nele se o navegador avisar); sem ele o projeto sobe so em HTTP.
 
+**App no ar ou com erro:** depois de iniciar um projeto web, o PRTester chama a página. HTTP 5xx ou falta de resposta em 2 minutos aparecem como **Atenção** no card e no relatório.
+
+**Relatório:** todo teste gera um relatório copiável, com ou sem merge, com sucesso ou falha: commit, perfil de banco, resultado por projeto e os erros de compilação. Caminhos da sua máquina e senhas em URL são removidos. Revise antes de enviar: mensagens de erro podem citar dados do projeto.
+
 **Autor do branch:** a lista mostra quem fez o primeiro commit do branch (normalmente quem abriu o PR). **Parar tudo** encerra os aplicativos e mostra a confirmacao na tela.
 
 ## 5. Banco de dados
 - Padrão: o `Conexao.xml` do próprio branch (hoje aponta para o Azure SQL do projeto).
 - WPF: copia o `Conexao.xml` versionado em outro projeto do mesmo branch.
 - **Cuidado:** isso usa o banco do `Conexao.xml`. Não teste fluxos que gravam dados em banco de produção.
-- **Perfis de banco (Ajustes → Bancos):** nome, ambiente (Local/Teste/Homologacao/Producao), instância, banco, usuário e senha (valor de `SenhaDB` do Conexao.xml; guardada com DPAPI, nunca volta para a tela). No "Novo teste", seção 4, escolha o perfil; o `Conexao.xml` do worktree é sobrescrito (web e WPF) e o git desfaz isso no próximo teste. Perfil de **Produção** exige marcar a confirmação.
+- **Perfis de banco (Ajustes → Bancos):** nome, ambiente (Local/Teste/Homologacao/Producao), instância, banco, usuário e senha (valor de `SenhaDB` do Conexao.xml; guardada com DPAPI, nunca volta para a tela). No "Novo teste", seção 4, escolha o perfil; o `Conexao.xml` do worktree é sobrescrito (web e WPF). No próximo teste, e em **Parar tudo**, o git restaura o XML versionado e o PRTester apaga os `Conexao.xml` das pastas `bin`, então um perfil nunca passa para o teste seguinte. Se o projeto não tiver `Conexao.xml` com `<Produto>`, o teste **falha** em vez de iniciar com outro banco. Perfil de **Produção** exige marcar a confirmação.
 - **[planejado]** banco de teste a partir de `.bak`.
 - **Ajustes → Armazenamento:** mostra tamanho de worktree/espelho e o botão "Limpar bin/obj" (recusa com app rodando).
 
@@ -69,5 +75,6 @@ Uso diário: atalho **PRTester** na área de trabalho (ver `01-instalacao.md`). 
 | "MSBuild do Visual Studio não encontrado" | instalar VS ou Build Tools; o PRTester varre `C:\Program Files*\Microsoft Visual Studio\` |
 | "Espaço insuficiente" | liberar disco (≥ 3 GB para clonar) |
 | Build falha em pacote NuGet | checar VPN/rede; ver log no painel |
+| "Perfil de banco não aplicado" | o projeto não tem `Conexao.xml` com `<Produto>`; desmarque o perfil se ele não usa banco |
 | Porta 5099 ocupada | outro agente aberto; encerrar `PRTester.Agent.exe` |
 | Pasta `work\...` "não é do PRTester" | pasta sem `.prtester`; o app não mexe, apague manualmente |

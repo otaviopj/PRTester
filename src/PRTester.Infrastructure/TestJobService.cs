@@ -25,6 +25,7 @@ public sealed class TestJob
     public MergeCheck? Check { get; set; }
     public Dictionary<string, string> MergeResults { get; } = new();
     public string? Report { get; set; }
+    public List<string> Errors { get; } = [];
 }
 
 /// <summary>Fila de testes: 1 por vez (worktree único). Etapas: worktree → restore → build.</summary>
@@ -55,10 +56,21 @@ public sealed partial class TestJobService(ConfigStore store, WorktreeService wo
     {
         await _gate.WaitAsync();
         var sw = Stopwatch.StartNew();
-        void Line(string l) { lock (job.Log) { job.Log.Add(l); if (job.Log.Count > 2000) job.Log.RemoveRange(0, 500); } job.ElapsedSeconds = sw.Elapsed.TotalSeconds; }
+        void Line(string l)
+        {
+            lock (job.Log)
+            {
+                job.Log.Add(l); if (job.Log.Count > 2000) job.Log.RemoveRange(0, 500);
+                if (job.Errors.Count < 30 && TestReport.IsError(l) && !job.Errors.Contains(l.Trim())) job.Errors.Add(l.Trim());
+            }
+            job.ElapsedSeconds = sw.Elapsed.TotalSeconds;
+        }
         try
         {
             job.State = "running";
+            // Encerra o teste anterior antes de mexer no worktree: app rodando trava DLL/EXE e o build falha.
+            runner.StopAll();
+            worktrees.PurgeRuntimeConfig(job.RepoId);
             await RefreshAsync(job, mirror, Line);
             job.Stage = "Preparando worktree"; Line($"> worktree em {job.Sha[..8]} ({job.Branch})");
             var wt = await worktrees.EnsureAsync(job.RepoId, mirror, job.Sha, default);
@@ -83,23 +95,34 @@ public sealed partial class TestJobService(ConfigStore store, WorktreeService wo
                 { job.Results[name] = "error"; throw new InvalidOperationException($"Build falhou em {name}."); }
                 job.Results[name] = "built"; step++;
             }
-            runner.StopAll(); // 1 teste por vez: encerra o que estava rodando antes
             foreach (var name in job.Projects)
             {
                 job.Stage = $"Iniciando {name}"; Line($"> start {name}");
                 var proj = WorktreeService.FindProject(wt, name)!;
                 var app = await runner.StartAsync(wt, name, proj, Line, default, job.Profile);
-                job.Apps.Add(app); job.Results[name] = "running";
+                job.Apps.Add(app); job.Results[name] = app.Warning is null ? "running" : "running-with-error";
                 Line(app.Url is null ? $"> {name} aberto (pid {app.Pid})" : $"> {name} em {app.Url}");
             }
             if (job.Target is not null) await MergePhaseAsync(job, mirror, msbuild, Line);
-            job.Percent = 100; job.Stage = job.Check is { Clean: false } ? "Rodando (merge com conflito)" : "Rodando"; job.State = "done";
+            job.Percent = 100;
+            job.Stage = job.Apps.Any(a => a.Warning is not null) ? "Rodando, mas há app com erro"
+                : job.Check is { Clean: false } ? "Rodando (merge com conflito)" : "Rodando";
+            Finish(job, "done");
         }
         catch (Exception e)
         {
-            Line("ERRO: " + e.Message); job.Stage = e.Message; job.State = "error";
+            Line("ERRO: " + e.Message); job.Stage = e.Message;
+            if (job.Apps.Count < job.Projects.Length) { runner.StopAll(); job.Apps.Clear(); } // não deixa app órfão de um teste que falhou
+            Finish(job, "error");
         }
         finally { job.ElapsedSeconds = sw.Elapsed.TotalSeconds; _gate.Release(); }
+    }
+
+    /// <summary>O relatório precisa existir antes do estado final: a tela para de consultar quando o estado muda.</summary>
+    private void Finish(TestJob job, string state)
+    {
+        lock (job.Log) job.Report = TestReport.Build(job, state == "error" ? job.Stage : null, store.DataRoot);
+        job.State = state;
     }
 
     /// <summary>Fetch no início de cada execução: usa o commit mais novo do branch e do destino e registra os dois SHAs.</summary>
@@ -136,7 +159,7 @@ public sealed partial class TestJobService(ConfigStore store, WorktreeService wo
         job.Stage = $"Simulando merge com {job.Target}"; line($"> N1 merge-tree {job.Branch} + {job.Target}");
         job.Check = await merges.CheckAsync(mirror, job.Branch, job.Target!, default);
         line("> " + job.Check.Details);
-        if (!job.Check.Clean) { job.Report = MergeService.Report(job.Check, job.Results, null, job.Sha, job.TargetSha, job.FetchWarning); return; }
+        if (!job.Check.Clean) return;
 
         var mid = job.RepoId + "-merge";
         try
@@ -159,7 +182,6 @@ public sealed partial class TestJobService(ConfigStore store, WorktreeService wo
         }
         catch (InvalidOperationException e) { line("! merge: " + e.Message); job.MergeResults["merge"] = "error"; }
         finally { await worktrees.RemoveAsync(mid, mirror, default); }
-        job.Report = MergeService.Report(job.Check, job.Results, job.MergeResults, job.Sha, job.TargetSha, job.FetchWarning);
     }
 
     [GeneratedRegex(@"^[A-Za-z0-9._-]+$")]

@@ -70,16 +70,20 @@ public sealed class ProfileStore(ConfigStore store)
         Encoding.UTF8.GetString(ProtectedData.Unprotect(Convert.FromBase64String(protectedB64), null, DataProtectionScope.CurrentUser));
 
     /// <summary>Sobrescreve conexão do Conexao.xml (arquivo do worktree; reset do git desfaz no próximo teste).</summary>
-    public static void ApplyOverlay(string conexaoXml, DbProfile p)
+    /// <returns>false se o arquivo não existe ou não tem &lt;Produto&gt; (perfil NÃO aplicado).</returns>
+    public static bool ApplyOverlay(string conexaoXml, DbProfile p)
     {
-        if (!File.Exists(conexaoXml)) return;
+        if (!File.Exists(conexaoXml)) return false;
         var doc = XDocument.Load(conexaoXml, LoadOptions.PreserveWhitespace);
-        foreach (var prod in doc.Descendants("Produto"))
+        var produtos = doc.Descendants("Produto").ToList();
+        if (produtos.Count == 0) return false;
+        foreach (var prod in produtos)
         {
             Set(prod, "InstanciaSQL", p.Instancia); Set(prod, "Banco", p.Banco);
             Set(prod, "UsuarioDB", p.Usuario); Set(prod, "SenhaDB", Unprotect(p.SenhaProtegida));
         }
         File.WriteAllText(conexaoXml, doc.Declaration + Environment.NewLine + doc.Root, new UTF8Encoding(false));
+        return true;
     }
 
     private static void Set(XElement parent, string name, string value)
