@@ -48,7 +48,7 @@ public sealed class RepoService(ConfigStore store)
             var previous = c.Repos.FirstOrDefault(r => r.Id == id);
             // Recadastro mantém a lista do repo; o primeiro repo herda a global; os demais começam vazios.
             List<string> projects = previous is not null ? previous.Projects ?? [.. global] : c.Repos.Count == 0 ? [.. global] : [];
-            repo = repo with { Projects = projects };
+            repo = repo with { Projects = projects, Hidden = previous?.Hidden };
             return c with { Repos = [.. others, repo], LastRepoId = id };
         }, ct);
         return repo;

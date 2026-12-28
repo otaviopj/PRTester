@@ -36,6 +36,15 @@ public sealed class MergeService
             code == 0 ? "Merge limpo (sem conflito de texto)." : $"{conflicts.Count} arquivo(s) em conflito.", branchUrl);
     }
 
+    /// <summary>Só responde se há conflito; null quando um dos branches não está no espelho.</summary>
+    public async Task<bool?> ConflictsAsync(string mirror, string branch, string target, CancellationToken ct)
+    {
+        if (branch.StartsWith('-') || target.StartsWith('-')) return null;
+        var code = await ProcRunner.RunLinesAsync("git",
+            ["-C", mirror, "merge-tree", "--write-tree", "--no-messages", "refs/heads/" + target, "refs/heads/" + branch], mirror, _ => { }, ct);
+        return code switch { 0 => false, 1 => true, _ => null };
+    }
+
     /// <summary>URL web do repositório (só github.com) a partir do origin do espelho; null para outros hosts.</summary>
     private static async Task<string?> WebBaseAsync(string mirror, CancellationToken ct)
     {

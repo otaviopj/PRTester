@@ -1,3 +1,4 @@
+using PRTester.Domain;
 using PRTester.Application;
 using PRTester.Infrastructure;
 
@@ -180,6 +181,27 @@ app.MapPost("/api/branches/refresh", async (RefreshRequest req, ConfigStore s, I
     var branches = mirror.Concat(local.Where(b => !names.Contains(b.Name)).Select(b => b with { LocalOnly = true }))
         .Select(b => b with { IsCurrent = b.Name == inUse }).OrderByDescending(b => b.LastCommit);
     return Results.Ok(new { branches, warning });
+});
+
+// PRs do GitHub para agrupar o combo. Sem token ou fora do github.com a tela mostra a lista simples.
+app.MapGet("/api/pulls", async (string repoId, ConfigStore s, IntegrationService i, MergeService merge, CancellationToken ct) =>
+{
+    var repo = (await s.LoadAsync(ct)).Repos.FirstOrDefault(r => r.Id == repoId);
+    if (repo is null) return Results.NotFound(new { error = "Repositório não cadastrado." });
+    var none = Array.Empty<PullInfo>();
+    if (IntegrationService.GitHubSlug(repo.Url) is null) return Results.Ok(new { configured = false, github = false, pulls = none, forks = 0, error = (string?)null });
+    if (!(await i.ViewAsync(ct)).HasGitHubToken) return Results.Ok(new { configured = false, github = true, pulls = none, forks = 0, error = (string?)null });
+    try
+    {
+        var list = await i.ListPullRequestsAsync(repo.Url, ct);
+        var pulls = list.Pulls.ToArray();
+        // Conflito só das abertas mais novas: simular centenas deixaria a lista lenta.
+        await Parallel.ForEachAsync(Enumerable.Range(0, pulls.Length).Where(n => pulls[n].State == "open").Take(30),
+            new ParallelOptions { MaxDegreeOfParallelism = 4, CancellationToken = ct },
+            async (n, token) => pulls[n] = pulls[n] with { Conflict = await merge.ConflictsAsync(repo.MirrorPath, pulls[n].Branch, pulls[n].Base, token) });
+        return Results.Ok(new { configured = true, github = true, pulls, forks = list.Forks, error = (string?)null });
+    }
+    catch (InvalidOperationException e) { return Results.Ok(new { configured = true, github = true, pulls = none, forks = 0, error = (string?)e.Message }); }
 });
 
 // Descobre os .csproj do branch direto no espelho (sem worktree).
@@ -370,7 +392,7 @@ app.MapPost("/api/projects", async (ProjectsRequest req, ConfigStore s, Cancella
     if (names.Any(p => !System.Text.RegularExpressions.Regex.IsMatch(p, @"^[A-Za-z0-9._][A-Za-z0-9._ -]*$")))
         return Results.BadRequest(new { error = "Nome de projeto inválido (use letras, números, ponto, hífen)." });
     if ((await s.LoadAsync(ct)).Repos.All(r => r.Id != req.RepoId)) return Results.NotFound(new { error = "Repositório não cadastrado." });
-    await s.UpdateAsync(c => c with { Repos = [.. c.Repos.Select(r => r.Id == req.RepoId ? r with { Projects = names } : r)] }, ct);
+    await s.UpdateAsync(c => c with { Repos = [.. c.Repos.Select(r => r.Id == req.RepoId ? r with { Projects = names, Hidden = RepoConfig.KeepOneVisible(names, (IEnumerable<string>?)req.Hidden ?? r.Hidden) } : r)] }, ct);
     return Results.Ok(names);
 });
 app.MapPost("/api/stop", async (string? repoId, RunService run, TestJobService jobs, WorktreeService wt, ConfigStore s, CancellationToken ct) =>
@@ -401,7 +423,7 @@ internal sealed record CipherRequest(string RepoId, CipherConfig? Config);
 internal sealed record ImportRequest(string RepoId, string File, int Index, string Name, string Env);
 internal sealed record PublishRequest(string Text, int? PrNumber, string? JiraKey);
 internal sealed record JobRequest(string RepoId, string Branch, string[] Projects, string? Target = null, string? ProfileId = null, bool? ConfirmProd = null, bool? ConfirmServices = null);
-internal sealed record ProjectsRequest(string RepoId, string[] Projects);
+internal sealed record ProjectsRequest(string RepoId, string[] Projects, string[]? Hidden = null);
 internal sealed record RefreshRequest(string RepoId);
 internal sealed record MergeRequest(string RepoId, string Branch, string Target);
 internal sealed record CloneRequest(string Url, string Folder);

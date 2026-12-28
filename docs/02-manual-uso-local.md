@@ -41,7 +41,8 @@ Compilar e testar **executa código do repositório** na sua máquina: cadastre 
 
 ## Branches e merge
 
-- **Branch a testar:** do mais recente para o mais antigo; digite para buscar. `[só local]` = existe só no seu clone (não dá para simular merge nem descobrir projetos; faça push).
+- **Branch a testar:** com o token do GitHub salvo, a lista vem em três grupos: **Pull requests abertas** (as mais novas primeiro, com número, título, autor e idade), **Branches sem PR aberta** e **PRs fechadas ou mergeadas**. Digite para buscar por número, título, branch ou autor. Os selos **rascunho** e **conflito** (com o destino da PR; calculado para as 30 mais novas) aparecem na lista. Escolher um branch com PR preenche o destino com o da PR, e você pode trocar. PRs vindas de fork não aparecem; das fechadas, só as 300 mexidas por último são reconhecidas.
+- Sem token a lista é simples, do mais recente para o mais antigo. `[só local]` = existe só no seu clone (não dá para simular merge nem descobrir projetos; faça push).
 - **Branch destino do merge:** padrão `develop`, `main` ou `master`.
 - **Buscar últimas alterações:** força o fetch. Commits novos aparecem em aviso azul. Todo teste também faz fetch antes de começar.
 - **Somente o branch:** testa o branch como está.
@@ -52,6 +53,7 @@ Compilar e testar **executa código do repositório** na sua máquina: cadastre 
 1. Marque ao menos um projeto.
 2. **Descobrir projetos do branch:** lê os `.csproj`. Com a lista vazia, preenche sozinho; com lista montada, sugere os que faltam e você clica para adicionar.
 3. Também dá para digitar o nome do `.csproj` (sem extensão) em **Adicionar projeto**.
+4. **Lista grande:** o ícone de olho ao lado do projeto o **oculta** (ele sai da seleção e continua na lista). **Mostrar só os selecionados** oculta todos os outros de uma vez. Em **Ocultos (n)** dá para desocultar um ou **Mostrar todos**. Sempre sobra pelo menos um visível. A escolha é salva por repositório.
 
 | Tipo | O que acontece |
 |---|---|
@@ -119,7 +121,7 @@ A dll fica só em `%LOCALAPPDATA%\PRTester\cipher\` (fora do repositório e do b
 
 ## Token do GitHub
 
-Serve para achar a PR do branch e comentar nela.
+Serve para listar as PRs no campo **Branch a testar**, achar a PR do branch e comentar nela.
 
 1. Abra https://github.com/settings/personal-access-tokens/new (foto → Settings → Developer settings → Personal access tokens → **Fine-grained tokens** → Generate new token).
 2. **Token name:** `PRTester`. **Expiration:** escolha um prazo, por exemplo 90 dias.

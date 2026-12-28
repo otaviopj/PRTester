@@ -1,15 +1,16 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Alert, AppShell, Badge, Button, Card, Chip, Group, Loader, NavLink, Progress, useComputedColorScheme, useMantineColorScheme, SegmentedControl, Select, Stack, Text, TextInput, Title } from '@mantine/core';
-import { IconCheck, IconFlask, IconHelp, IconHistory, IconMoon, IconPlayerPlay, IconSettings, IconStethoscope, IconSun } from '@tabler/icons-react';
+import { Alert, AppShell, Badge, Button, Card, Chip, Group, Loader, NavLink, Progress, useComputedColorScheme, useMantineColorScheme, SegmentedControl, ActionIcon, Anchor, Select, Stack, Text, TextInput, Title } from '@mantine/core';
+import { IconCheck, IconEyeOff, IconFlask, IconHelp, IconHistory, IconMoon, IconPlayerPlay, IconSettings, IconStethoscope, IconSun } from '@tabler/icons-react';
 import Settings, { type Profile, envColor } from './Settings';
 import JobPanel, { type Job, type MergeChk } from './JobPanel';
 import Diagnostics, { type Requirement } from './Diagnostics';
 import History from './History';
 import Running from './Running';
 import Help, { HelpTip } from './Help';
+import { groupBranches, pullByBranch, PullOption, type PullsInfo } from './pulls';
 
 type Branch = { name: string; sha: string; lastCommit: string; author: string; isCurrent: boolean; localOnly?: boolean };
-type Repo = { id: string; name: string; url: string; sourcePath: string; mirrorPath: string; projects?: string[] | null };
+type Repo = { id: string; name: string; url: string; sourcePath: string; mirrorPath: string; projects?: string[] | null; hidden?: string[] | null };
 type Config = { repos: Repo[]; lastRepoId?: string; lastBranch?: string; defaultCloneRoot: string; projects?: string[] };
 type Resolve = { defaultFolder: string; candidates: { path: string; origin: string }[] };
 
@@ -89,6 +90,9 @@ export default function App() {
   const [catalog, setCatalog] = useState<string[]>([]);
   const [projects, setProjects] = useState<string[]>([]);
   const [newProject, setNewProject] = useState('');
+  const [hidden, setHidden] = useState<string[]>([]);
+  const [showHidden, setShowHidden] = useState(false);
+  const visible = catalog.filter((p) => !hidden.includes(p));
   type Found = { name: string; path: string; kind: string; framework?: string | null };
   const [found, setFound] = useState<Found[]>([]);
   const [discovering, setDiscovering] = useState(false);
@@ -97,11 +101,16 @@ export default function App() {
   const [confirmServices, setConfirmServices] = useState(false);
   const [showSuggestions, setShowSuggestions] = useState(false);
   const usable = (list: Found[]) => [...new Set(list.filter((p) => p.kind !== 'library' && p.kind !== 'mobile' && /^[A-Za-z0-9._][A-Za-z0-9._ -]*$/.test(p.name)).map((p) => p.name))];
-  const saveCatalog = (list: string[]) => run(async () => {
+  // hide omitido mantém os ocultos. Nunca fica tudo oculto nem tudo desmarcado.
+  const saveCatalog = (list: string[], hide?: string[]) => run(async () => {
     if (!repo) return;
-    const saved = await api<string[]>('/api/projects', { repoId: repo.id, projects: list });
-    setCatalog(saved); setProjects((p) => p.filter((x) => saved.includes(x)));
-    setConfig((c) => c && { ...c, repos: c.repos.map((r) => r.id === repo.id ? { ...r, projects: saved } : r) });
+    const saved = await api<string[]>('/api/projects', { repoId: repo.id, projects: list, hidden: hide });
+    let off = (hide ?? hidden).filter((x) => saved.includes(x));
+    if (off.length >= saved.length) off = [];
+    const shown = saved.filter((x) => !off.includes(x));
+    setCatalog(saved); setHidden(off);
+    setProjects((p) => { const kept = p.filter((x) => shown.includes(x)); return kept.length ? kept : shown.slice(0, 1); });
+    setConfig((c) => c && { ...c, repos: c.repos.map((r) => r.id === repo.id ? { ...r, projects: saved, hidden: off } : r) });
   });
   const [view, setView] = useState<'test' | 'history' | 'diagnostics' | 'settings' | 'help'>('test');
   const [profiles, setProfiles] = useState<Profile[]>([]);
@@ -123,6 +132,14 @@ export default function App() {
       : preferred && b.some((x) => x.name === preferred) ? preferred : (b.find((x) => x.isCurrent)?.name ?? b[0]?.name ?? null));
   }, []);
 
+  const [pullsInfo, setPullsInfo] = useState<PullsInfo>();
+  const loadPulls = useCallback(async (r: Repo) => {
+    try {
+      const info = await api<PullsInfo>(`/api/pulls?repoId=${encodeURIComponent(r.id)}`);
+      if (activeRepo.current === r.id) setPullsInfo(info);
+    } catch (e) { if (activeRepo.current === r.id) setPullsInfo({ configured: true, github: true, pulls: [], forks: 0, error: String((e as Error).message) }); }
+  }, []);
+
   // Fetch silencioso: avisa se o branch escolhido (ou o destino) ganhou commits desde a lista carregada.
   const [notice, setNotice] = useState<{ text: string; color: string }>();
   const [refreshing, setRefreshing] = useState(false);
@@ -137,12 +154,13 @@ export default function App() {
         return before.has(n) && now && before.get(n) !== now;
       });
       setBranches(res.branches);
+      void loadPulls(r);
       if (res.warning) setNotice({ text: res.warning, color: 'yellow' });
       else if (moved.length) setNotice({ text: `Commits novos em ${moved.join(', ')}. Lista atualizada; o teste vai usar o commit mais recente.`, color: 'blue' });
       else setNotice({ text: `Branches atualizados às ${new Date().toLocaleTimeString('pt-BR')}.`, color: 'teal' });
     } catch (e) { setNotice({ text: String((e as Error).message), color: 'yellow' }); }
     finally { setRefreshing(false); }
-  }, []);
+  }, [loadPulls]);
   const repoId = repo?.id;
   useEffect(() => {
     if (repo && branches.length) refresh(repo, branches, [branch, target]);
@@ -156,7 +174,7 @@ export default function App() {
       const last = c.repos.find((r) => r.id === c.lastRepoId) ?? c.repos[0];
       if (last) {
         const list = last.projects ?? c.projects ?? [];
-        setCatalog(list); setProjects(list.slice(0, 1));
+        setCatalog(list); setHidden(last.hidden ?? []); setProjects(list.filter((p) => !last.hidden?.includes(p)).slice(0, 1));
         setRepo(last); setUrl(last.url); await loadBranches(last, c.lastBranch);
       }
     }).catch((e) => setError(String(e.message ?? e)));
@@ -169,7 +187,8 @@ export default function App() {
 
   const selectRepo = async (r: Repo, list: string[]) => {
     setRepo(r); setUrl(r.url); setResolved(undefined);
-    setCatalog(list); setProjects(list.slice(0, 1));
+    setCatalog(list); setHidden(r.hidden ?? []); setShowHidden(false); setProjects(list.filter((p) => !r.hidden?.includes(p)).slice(0, 1));
+    setPullsInfo(undefined);
     setBranches([]); setBranch(null); setFound([]); setDiscoverNote(undefined); setNotice(undefined); setJob(undefined); setRunError(undefined);
     await loadBranches(r);
   };
@@ -268,6 +287,22 @@ export default function App() {
     value: b.name,
     label: `${b.name}${b.isCurrent ? '  (em uso no seu clone)' : ''}${b.localOnly ? '  [só local]' : ''} · ${new Date(b.lastCommit).toLocaleDateString('pt-BR')} · ${b.author} · ${b.sha}`,
   })), [branches]);
+  const pulls = useMemo(() => pullByBranch(pullsInfo?.pulls ?? []), [pullsInfo]);
+  const branchData = useMemo(() => groupBranches(branches, data, pulls), [branches, data, pulls]);
+  // Voltou para a tela de teste: o token pode ter sido salvo em Ajustes e há PRs novas.
+  useEffect(() => {
+    if (view === 'test' && repo && activeRepo.current === repo.id) void loadPulls(repo);
+    // só ao trocar de tela
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [view]);
+  // Branch com PR aberta: o destino do merge é o destino da PR.
+  const prBase = branch && pulls.get(branch)?.state === 'open' ? pulls.get(branch)!.base : undefined;
+  const appliedBase = useRef<string>(undefined);
+  useEffect(() => { appliedBase.current = undefined; }, [repoId, branch]);
+  useEffect(() => {
+    if (!prBase || appliedBase.current === prBase || !branches.some((b) => b.name === prBase)) return;
+    appliedBase.current = prBase; setTarget(prBase);
+  }, [repoId, branch, prBase, branches]);
   const needsService = projects.some((p) => found.find((f) => f.name === p)?.kind === 'service') || !!runError?.includes('Windows Service');
   const onProjects = (v: string[]) => v.length > 0 && setProjects(v);
   const hasClone = (resolved?.candidates.length ?? 0) > 0;
@@ -368,10 +403,18 @@ export default function App() {
             <Group justify="flex-end">
               <Button size="xs" variant="subtle" loading={refreshing} disabled={!repo} onClick={() => repo && refresh(repo, branches, [branch, target])}>Buscar últimas alterações (branch e destino)</Button>
             </Group>
+            {pullsInfo?.error && <Alert color="yellow">Não foi possível listar as PRs; mostrando todos os branches. {pullsInfo.error}</Alert>}
+            {pullsInfo && pullsInfo.github && !pullsInfo.configured && (
+              <Group gap={4}><Text size="xs" c="dimmed">Para separar os branches com PR aberta, salve o token do GitHub em Ajustes.</Text><HelpTip topic="Token do GitHub" /></Group>
+            )}
+            {!!pullsInfo?.forks && <Text size="xs" c="dimmed">{pullsInfo.forks} PR(s) aberta(s) de fork não aparecem aqui.</Text>}
             <Group grow>
-              <Select label="Branch a testar" searchable data={data} value={branch} onChange={(v) => { setBranch(v); if (repo) refresh(repo, branches, [v, target]); }} disabled={!repo} />
+              <Select label="Branch a testar" searchable data={branchData} renderOption={({ option }) => <PullOption label={option.label} pull={pulls.get(option.value)} />} maxDropdownHeight={420} value={branch} onChange={(v) => { setBranch(v); if (repo) refresh(repo, branches, [v, target]); }} disabled={!repo} />
               <Select label="Branch destino do merge" searchable data={data} value={target} onChange={(v) => { setTarget(v); if (repo) refresh(repo, branches, [branch, v]); }} disabled={!repo} />
             </Group>
+            {branch && pulls.get(branch)?.state === 'open' && (
+              <Anchor size="xs" href={pulls.get(branch)!.url} target="_blank" rel="noreferrer">Abrir a PR #{pulls.get(branch)!.number} no GitHub (destino: {pulls.get(branch)!.base})</Anchor>
+            )}
           </Stack></Card>
 
           <Card withBorder><Stack>
@@ -397,11 +440,26 @@ export default function App() {
             <Group gap={4}><Text size="xs" c="dimmed" tt="uppercase">3 · Projetos (sempre pelo menos 1)</Text><HelpTip topic="Projetos" /></Group>
             {catalog.length === 0 && <Text size="sm" c="dimmed">{discovering ? 'Procurando projetos no branch…' : 'Nenhum projeto na lista. Use "Descobrir projetos" ou informe o nome do .csproj.'}</Text>}
             <Chip.Group multiple value={projects} onChange={onProjects}>
-              <Group>{catalog.map((p) => {
+              <Group>{visible.map((p) => {
                 const info = found.find((f) => f.name === p);
-                return <Chip key={p} value={p}>{p}{info ? ` · ${kindText[info.kind] ?? info.kind}` : ''}</Chip>;
+                return (
+                  <Group key={p} gap={2} wrap="nowrap">
+                    <Chip value={p}>{p}{info ? ` · ${kindText[info.kind] ?? info.kind}` : ''}</Chip>
+                    <ActionIcon size="sm" variant="subtle" color="gray" disabled={visible.length === 1 || busy} aria-label={`Ocultar ${p}`} title={visible.length === 1 ? 'Tem que sobrar um projeto visível' : `Ocultar ${p}`} onClick={() => saveCatalog(catalog, [...hidden, p])}><IconEyeOff size={14} /></ActionIcon>
+                  </Group>
+                );
               })}</Group>
             </Chip.Group>
+            <Group gap="xs">
+              <Button size="compact-xs" variant="subtle" disabled={busy || projects.length === 0 || projects.length === visible.length} onClick={() => saveCatalog(catalog, catalog.filter((n) => !projects.includes(n)))}>Mostrar só os selecionados</Button>
+              {hidden.length > 0 && <Button size="compact-xs" variant="subtle" color="gray" onClick={() => setShowHidden((v) => !v)}>Ocultos ({hidden.length})</Button>}
+            </Group>
+            {showHidden && hidden.length > 0 && (
+              <Group gap={6}>
+                {hidden.map((n) => <Button key={n} size="compact-xs" variant="default" disabled={busy} onClick={() => saveCatalog(catalog, hidden.filter((x) => x !== n))}>Desocultar {n}</Button>)}
+                <Button size="compact-xs" variant="light" disabled={busy} onClick={() => saveCatalog(catalog, [])}>Mostrar todos</Button>
+              </Group>
+            )}
             <Group gap="xs">
               <Button size="xs" variant="light" loading={discovering} disabled={!repo || !branch} onClick={() => { setShowSuggestions(true); if (repo && branch) discover(repo, branch, catalog); }}>Descobrir projetos do branch</Button>
               {(showSuggestions || catalog.length === 0) && discoverNote && <Text size="xs" c="dimmed">{discoverNote}</Text>}
@@ -415,7 +473,7 @@ export default function App() {
             )}
             <Group align="end" gap="xs">
               <TextInput size="xs" label="Adicionar projeto" placeholder="MeuProjeto.Web" value={newProject} onChange={(e) => setNewProject(e.currentTarget.value)} />
-              <Button size="xs" variant="light" disabled={!newProject.trim()} onClick={async () => { const n = newProject.trim(); await saveCatalog([...catalog, n]); setProjects((p) => [...p, n]); setNewProject(''); }}>Adicionar</Button>
+              <Button size="xs" variant="light" disabled={!newProject.trim()} onClick={async () => { const n = newProject.trim(); await saveCatalog([...new Set([...catalog, n])], hidden.filter((x) => x !== n)); setProjects((p) => [...new Set([...p, n])]); setNewProject(''); }}>Adicionar</Button>
               <Button size="xs" variant="subtle" color="red" disabled={projects.length === 0} onClick={() => saveCatalog(catalog.filter((x) => !projects.includes(x)))}>Remover selecionados da lista</Button>
             </Group>
             <Badge variant="light" w="fit-content">{projects.length} selecionado(s)</Badge>

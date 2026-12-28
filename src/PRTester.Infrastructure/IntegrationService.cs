@@ -11,6 +11,10 @@ public sealed record IntegrationSettings(string? GitHubToken = null, string? Jir
 public sealed record IntegrationView(bool HasGitHubToken, string? JiraUrl, string? JiraEmail, bool HasJiraToken);
 public sealed record IntegrationInput(string? GitHubToken, string? JiraUrl, string? JiraEmail, string? JiraToken);
 public sealed record PullRequest(int Number, string Title, string Url);
+/// <summary>PR da lista. State: "open", "closed" ou "merged". Conflict = null quando não foi simulado.</summary>
+public sealed record PullInfo(int Number, string Title, string Url, string Author, bool Draft, string State, DateTimeOffset CreatedAt, string Branch, string Base, string HeadSha, bool? Conflict = null);
+/// <summary>Forks = PRs abertas vindas de outro repositório (o branch não existe no espelho).</summary>
+public sealed record PullList(IReadOnlyList<PullInfo> Pulls, int Forks);
 
 /// <summary>Comenta o relatório na PR (github.com) e na task (Jira Cloud). Só envia quando o usuário manda.</summary>
 public sealed partial class IntegrationService(ConfigStore store, HttpClient? client = null)
@@ -65,6 +69,39 @@ public sealed partial class IntegrationService(ConfigStore store, HttpClient? cl
             ? new(first.GetProperty("number").GetInt32(), first.GetProperty("title").GetString() ?? "", first.GetProperty("html_url").GetString() ?? "")
             : null;
     }
+
+    /// <summary>PRs abertas (mais novas primeiro) e as fechadas mexidas por último (até 300).</summary>
+    public async Task<PullList> ListPullRequestsAsync(string repoUrl, CancellationToken ct)
+    {
+        var slug = GitHubSlug(repoUrl) ?? throw new InvalidOperationException("Repositório não está no github.com.");
+        var pulls = new List<PullInfo>();
+        var forks = 0;
+        foreach (var (query, pages) in new[] { ("state=open&sort=created", 5), ("state=closed&sort=updated", 3) })
+            for (var page = 1; page <= pages; page++)
+            {
+                using var doc = await SendAsync(await GitHubAsync(HttpMethod.Get, $"repos/{slug}/pulls?{query}&direction=desc&per_page=100&page={page}", null, ct), "GitHub", ct);
+                foreach (var p in doc.RootElement.EnumerateArray())
+                {
+                    var open = Text(p, "state") == "open";
+                    var head = p.GetProperty("head");
+                    var sameRepo = head.TryGetProperty("repo", out var repo) && repo.ValueKind == JsonValueKind.Object
+                        && string.Equals(Text(repo, "full_name"), slug, StringComparison.OrdinalIgnoreCase);
+                    if (!sameRepo) { if (open) forks++; continue; }
+                    pulls.Add(new PullInfo(
+                        p.GetProperty("number").GetInt32(), Text(p, "title"), Text(p, "html_url"),
+                        p.TryGetProperty("user", out var user) && user.ValueKind == JsonValueKind.Object ? Text(user, "login") : "?",
+                        p.TryGetProperty("draft", out var draft) && draft.ValueKind == JsonValueKind.True,
+                        open ? "open" : Text(p, "merged_at").Length > 0 ? "merged" : "closed",
+                        p.GetProperty("created_at").GetDateTimeOffset(),
+                        Text(head, "ref"), Text(p.GetProperty("base"), "ref"), Text(head, "sha")));
+                }
+                if (doc.RootElement.GetArrayLength() < 100) break;
+            }
+        return new PullList(pulls, forks);
+    }
+
+    private static string Text(JsonElement e, string name) =>
+        e.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString()! : "";
 
     public async Task<string> CommentPullRequestAsync(string repoUrl, int number, string body, CancellationToken ct)
     {
