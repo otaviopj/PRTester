@@ -153,20 +153,56 @@ public sealed partial class IntegrationService(ConfigStore store, HttpClient? cl
     private static string Text(JsonElement e, string name) =>
         e.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString()! : "";
 
-    public async Task<string> CommentPullRequestAsync(string repoUrl, int number, string body, CancellationToken ct)
+    public async Task<string> CommentPullRequestAsync(string repoUrl, int number, string body, CancellationToken ct, IReadOnlyList<ImageFile>? images = null)
     {
         var slug = GitHubSlug(repoUrl) ?? throw new InvalidOperationException("Repositório não está no github.com.");
+        if (images is { Count: > 0 }) return await CommentWithGhAsync(slug, number, body, images, ct);
         using var doc = await SendAsync(await GitHubAsync(HttpMethod.Post, $"repos/{slug}/issues/{number}/comments", new { body }, ct), "GitHub", ct);
         return doc.RootElement.GetProperty("html_url").GetString() ?? "";
     }
 
-    public async Task<string> CommentIssueAsync(string key, string body, CancellationToken ct)
+    /// <summary>Arquivos temporários só enquanto o gh envia.</summary>
+    private async Task<string> CommentWithGhAsync(string slug, int number, string body, IReadOnlyList<ImageFile> images, CancellationToken ct)
+    {
+        var gh = GhCli.Find() ?? throw new InvalidOperationException("Para anexar imagem na PR instale o GitHub CLI (winget install --id GitHub.cli -e) ou remova as imagens.");
+        var s = await LoadAsync(ct);
+        if (s.GitHubToken is null) throw new InvalidOperationException("Configure o token do GitHub em Ajustes.");
+        var dir = Path.Combine(store.DataRoot, "tmp", Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            var bodyFile = Path.Combine(dir, "comentario.md");
+            await File.WriteAllTextAsync(bodyFile, body, ct);
+            var paths = new List<string>();
+            foreach (var image in images)
+            {
+                paths.Add(Path.Combine(dir, image.Name));
+                await File.WriteAllBytesAsync(paths[^1], image.Bytes, ct);
+            }
+            return await GhCli.CommentAsync(gh, ProfileStore.Unprotect(s.GitHubToken), GhCli.CommentArgs(slug, number, bodyFile, paths), ct);
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
+    public async Task<string> CommentIssueAsync(string key, string body, CancellationToken ct, IReadOnlyList<ImageFile>? images = null)
     {
         if (!Key().IsMatch(key)) throw new InvalidOperationException("Chave de task inválida.");
         var s = await LoadAsync(ct);
         if (s.JiraUrl is null || s.JiraEmail is null || s.JiraToken is null) throw new InvalidOperationException("Configure o Jira em Ajustes (endereço, e-mail e token).");
-        using var req = new HttpRequestMessage(HttpMethod.Post, $"{JiraBase(s.JiraUrl)}/rest/api/2/issue/{key.ToUpperInvariant()}/comment") { Content = JsonContent.Create(new { body }) };
-        req.Headers.Authorization = new AuthenticationHeaderValue("Basic", Convert.ToBase64String(Encoding.UTF8.GetBytes($"{s.JiraEmail}:{ProfileStore.Unprotect(s.JiraToken)}")));
+        var auth = new AuthenticationHeaderValue("Basic", Convert.ToBase64String(Encoding.UTF8.GetBytes($"{s.JiraEmail}:{ProfileStore.Unprotect(s.JiraToken)}")));
+        var issue = $"{JiraBase(s.JiraUrl)}/rest/api/2/issue/{key.ToUpperInvariant()}";
+        foreach (var image in images ?? [])
+        {
+            var file = new ByteArrayContent(image.Bytes);
+            file.Headers.ContentType = new MediaTypeHeaderValue(image.Mime);
+            using var upload = new HttpRequestMessage(HttpMethod.Post, issue + "/attachments") { Content = new MultipartFormDataContent { { file, "file", image.Name } } };
+            upload.Headers.Authorization = auth;
+            upload.Headers.Add("X-Atlassian-Token", "no-check");
+            using var sent = await SendAsync(upload, "Jira", ct);
+        }
+        if (images is { Count: > 0 }) body += "\n\n" + string.Join("\n", images.Select(i => $"!{i.Name}|thumbnail!"));
+        using var req = new HttpRequestMessage(HttpMethod.Post, issue + "/comment") { Content = JsonContent.Create(new { body }) };
+        req.Headers.Authorization = auth;
         using var doc = await SendAsync(req, "Jira", ct);
         return $"{s.JiraUrl}/browse/{key.ToUpperInvariant()}";
     }

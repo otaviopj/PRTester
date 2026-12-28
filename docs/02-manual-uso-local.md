@@ -181,9 +181,14 @@ O comentário sai no seu nome. Trocar o endereço do Jira apaga o token salvo. Q
 1. No resultado do teste (aba Resumo) ou no Histórico, clique **Comentar na PR ou no Jira…**.
 2. Edite a prévia e acrescente suas observações.
 3. Marque a **PR** aberta do branch e/ou a **task**. A chave é lida do nome do branch (ex.: `feature/ABC-123-nova-tela`) e pode ser corrigida.
-4. **Enviar comentário**. Nada é enviado sem esse clique.
+4. **Imagens (evidências):** cole com `Ctrl+V`, arraste para a prévia ou clique **Anexar imagem…**. PNG, JPG ou GIF; até 5, 10 MB cada e 20 MB no total. O **×** remove.
+5. **Enviar comentário**. Nada é enviado sem esse clique.
 
-Limites: só github.com e Jira Cloud; prints e anexos não são enviados.
+**Imagem na PR** exige o [GitHub CLI](https://cli.github.com) (`winget install --id GitHub.cli -e`): a API do GitHub não aceita anexos. Não precisa fazer login nele, o PRTester usa o token salvo; a conta precisa ter permissão de push no repositório. **Imagem no Jira** não precisa de nada a mais.
+
+Confira se a imagem não mostra senha ou dado pessoal: o texto é sanitizado, a imagem não.
+
+Limites: só github.com e Jira Cloud.
 
 ## Windows Service
 

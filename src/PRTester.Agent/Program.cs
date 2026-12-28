@@ -352,12 +352,15 @@ app.MapPost("/api/publish/{jobId}", async (string jobId, PublishRequest req, His
     if (entry is null || repo is null) return Results.NotFound(new { error = "Teste não encontrado no histórico." });
     if (string.IsNullOrWhiteSpace(req.Text)) return Results.BadRequest(new { error = "Comentário vazio." });
     var text = TestReport.Sanitize(req.Text, repo.Id, s.DataRoot, Environment.GetFolderPath(Environment.SpecialFolder.UserProfile));
+    IReadOnlyList<ImageFile> images;
+    try { images = Attachments.Decode(req.Images, DateTimeOffset.Now); }
+    catch (InvalidOperationException e) { return Results.BadRequest(new { error = e.Message }); }
     var links = new List<string>(); var errors = new List<string>();
     if (req.PrNumber is { } n)
-        try { links.Add(await i.CommentPullRequestAsync(repo.Url, n, text, ct)); }
+        try { links.Add(await i.CommentPullRequestAsync(repo.Url, n, text, ct, images)); }
         catch (InvalidOperationException e) { errors.Add(e.Message); }
     if (!string.IsNullOrWhiteSpace(req.JiraKey))
-        try { links.Add(await i.CommentIssueAsync(req.JiraKey.Trim(), text, ct)); }
+        try { links.Add(await i.CommentIssueAsync(req.JiraKey.Trim(), text, ct, images)); }
         catch (InvalidOperationException e) { errors.Add(e.Message); }
     return Results.Ok(new { links, errors });
 });
@@ -469,7 +472,7 @@ internal sealed record ApproveRequest(bool Approved);
 internal sealed record UrlRequest(string Url);
 internal sealed record CipherRequest(string RepoId, CipherConfig? Config);
 internal sealed record ImportRequest(string RepoId, string File, int Index, string Name, string Env);
-internal sealed record PublishRequest(string Text, int? PrNumber, string? JiraKey);
+internal sealed record PublishRequest(string Text, int? PrNumber, string? JiraKey, string[]? Images = null);
 internal sealed record JobRequest(string RepoId, string Branch, string[] Projects, string? Target = null, string? ProfileId = null, bool? ConfirmProd = null, bool? ConfirmServices = null, bool? RunMerged = null);
 internal sealed record ProjectsRequest(string RepoId, string[] Projects, string[]? Hidden = null);
 internal sealed record RefreshRequest(string RepoId);

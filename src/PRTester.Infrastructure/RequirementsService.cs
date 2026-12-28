@@ -25,6 +25,7 @@ public sealed class RequirementsService(ConfigStore store)
         var frameworks = Directory.Exists(refs)
             ? Directory.EnumerateDirectories(refs, "v4.*").Where(d => File.Exists(Path.Combine(d, "mscorlib.dll"))).Select(Path.GetFileName).Order().ToList()
             : [];
+        var gh = GhCli.Find() is { } ghPath ? await FirstLineAsync(ghPath, ["--version"], ct) : null;
         var web = msbuild is null ? null : FindWebTargets(msbuild);
         var free = FreeGb(store.DataRoot);
 
@@ -36,6 +37,7 @@ public sealed class RequirementsService(ConfigStore store)
             new(".NET Framework Developer Pack", "Referências para compilar net4x", frameworks.Count > 0, false, frameworks.Count > 0 ? string.Join(", ", frameworks) : null, DevPackUrl, DevPackCommand),
             new("IIS Express", "Subir projetos web", iis is not null, false, iis, "https://www.microsoft.com/download/details.aspx?id=48264", null),
             new(".NET SDK", "Projetos .NET modernos", sdk is not null, false, sdk, SdkUrl, SdkCommand),
+            new("GitHub CLI", "Anexar imagem em comentário de PR (opcional)", gh is not null, false, gh, "https://cli.github.com", "winget install --id GitHub.cli -e"),
             new("Espaço em disco", "Clone e pasta de build (~5 GB)", free is null or >= 5, false, free is null ? null : $"{free:0.0} GB livres", null, null),
         ];
     }
