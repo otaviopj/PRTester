@@ -90,6 +90,21 @@ O teste vale para um commit específico. Se o dev enviar algo depois, o que voc�
 
 A aprovação fica só neste PC: não aprova a PR no GitHub e não impede o dev de enviar commits.
 
+## Aceitar a PR
+
+É a única ação do PRTester que **altera o repositório no GitHub**, e só acontece com o seu clique e uma confirmação.
+
+1. O token do GitHub precisa de **Contents: Read and write** (ver **Token do GitHub**).
+2. No resultado do teste (ou no Histórico), clique **Aceitar a PR…**. O PRTester mostra o que já está certo e o que falta.
+3. **Branch atrás do destino?** Clique **Atualizar branch**: o GitHub junta o destino no branch da PR. O dev precisa fazer `git pull` antes de continuar, e você precisa **testar de novo**.
+4. Com tudo verde, clique **Aceitar (squash)** e confirme o número, o título e o destino.
+
+Só libera com: PR aberta e fora de rascunho; teste em **Isolado + merge** com o destino da PR e **Rodar o resultado do merge**; teste passou e você clicou **Aprovei o teste**; branch e destino iguais aos testados; branch atualizado; e o GitHub liberando o merge (revisões e verificações obrigatórias continuam valendo, mesmo que o token seja de administrador). Se um commit chegar entre a conferência e o merge, o GitHub recusa.
+
+O branch não é apagado. Merge queue e PRs empilhadas não são tratadas: nesses casos, use o site.
+
+Para fechar a brecha de o destino mudar no último segundo, um administrador pode ligar no GitHub a regra **Require branches to be up to date before merging** no destino.
+
 ## Rodando agora
 
 Mostra tudo que está no ar, de todos os repositórios. **Parar** encerra um repositório; **Parar tudo** encerra todos. Apps de repositórios diferentes rodam juntos; a compilação é uma por vez. Um novo teste encerra antes os apps do mesmo repositório. Dois branches do mesmo repositório não rodam juntos.
@@ -132,13 +147,14 @@ A dll fica só em `%LOCALAPPDATA%\PRTester\cipher\` (fora do repositório e do b
 
 ## Token do GitHub
 
-Serve para listar as PRs no campo **Branch a testar**, achar a PR do branch e comentar nela.
+Serve para listar as PRs no campo **Branch a testar**, comentar na PR e, se você quiser, aceitá-la.
 
 1. Abra https://github.com/settings/personal-access-tokens/new (foto → Settings → Developer settings → Personal access tokens → **Fine-grained tokens** → Generate new token).
 2. **Token name:** `PRTester`. **Expiration:** escolha um prazo, por exemplo 90 dias.
 3. **Resource owner:** a organização dona do repositório (não a sua conta pessoal, se o repositório for da empresa).
 4. **Repository access:** *Only select repositories* e marque o repositório.
 5. **Permissions → Repository permissions → Pull requests:** *Read and write*.
+   - Só se for **aceitar PR** pelo app: também **Contents:** *Read and write*. Essa permissão deixa o token alterar o código: quem não precisa aceitar PR não deve marcar.
 6. **Generate token** e copie na hora: ele não aparece de novo.
 7. No PRTester: Ajustes → Integrações → cole em **Token do GitHub** → **Salvar integrações**.
 

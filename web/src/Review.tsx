@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Alert, Button, Group, Stack, Text } from '@mantine/core';
 import { IconCheck } from '@tabler/icons-react';
+import Accept from './Accept';
 import { call } from './api';
 import { HelpTip } from './Help';
 
@@ -54,6 +55,7 @@ export default function Review({ jobId, watch, onChanged }: { jobId: string; wat
             : <Button size="xs" color="teal" leftSection={<IconCheck size={14} />} loading={busy} disabled={!data.passed || data.branchMoved} title={data.passed ? undefined : 'Só teste que passou pode ser aprovado'} onClick={() => approve(true)}>Aprovei o teste</Button>}
           <Button size="compact-xs" variant="subtle" loading={busy} onClick={() => load()}>Conferir commits novos</Button>
           <HelpTip topic="Aprovar o teste" />
+          <Accept jobId={jobId} onChanged={() => { void load(); onChanged?.(); }} />
         </Group>
       )}
     </Stack>

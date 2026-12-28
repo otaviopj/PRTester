@@ -3,7 +3,7 @@ using System.Text.Json;
 namespace PRTester.Infrastructure;
 
 public sealed record HistoryEntry(string Id, DateTimeOffset At, string RepoId, string Branch, string Sha, string? Target, string[] Projects, string Outcome, double Seconds, string Report,
-    string? FullSha = null, string? FullTargetSha = null, bool Merged = false, DateTimeOffset? ApprovedAt = null);
+    string? FullSha = null, string? FullTargetSha = null, bool Merged = false, DateTimeOffset? ApprovedAt = null, DateTimeOffset? AcceptedAt = null);
 
 /// <summary>Últimos testes em history.json. Guarda o relatório já sanitizado; falha de disco não derruba o teste.</summary>
 public sealed class HistoryStore(ConfigStore store)
@@ -35,7 +35,10 @@ public sealed class HistoryStore(ConfigStore store)
         finally { _gate.Release(); }
     }
 
-    public async Task<HistoryEntry?> SetApprovalAsync(string id, DateTimeOffset? at, CancellationToken ct)
+    public Task<HistoryEntry?> SetApprovalAsync(string id, DateTimeOffset? at, CancellationToken ct) =>
+        UpdateAsync(id, e => e with { ApprovedAt = at }, ct);
+
+    public async Task<HistoryEntry?> UpdateAsync(string id, Func<HistoryEntry, HistoryEntry> change, CancellationToken ct)
     {
         await _gate.WaitAsync(ct);
         try
@@ -43,7 +46,7 @@ public sealed class HistoryStore(ConfigStore store)
             var list = (await ListAsync(ct)).ToList();
             var i = list.FindIndex(e => e.Id == id);
             if (i < 0) return null;
-            list[i] = list[i] with { ApprovedAt = at };
+            list[i] = change(list[i]);
             await SaveAsync(list, ct);
             return list[i];
         }

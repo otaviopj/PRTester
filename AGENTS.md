@@ -3,7 +3,7 @@
 Guia para qualquer agente/pessoa que altere este projeto. Regras abaixo são **definidas** e só mudam pelo protocolo da seção 3.
 
 ## 1. Regras invioláveis (R)
-- R1. Nunca alterar o repositório alvo nem o clone do usuário: só `fetch` no espelho e worktrees próprios em `%LOCALAPPDATA%\PRTester\`.
+- R1. Nunca alterar o repositório alvo nem o clone do usuário: só `fetch` no espelho e worktrees próprios em `%LOCALAPPDATA%\PRTester\`. Única exceção (decisão 29): atualizar o branch e aceitar a PR pela API do GitHub, por clique, com confirmação e tudo reconferido no servidor.
 - R2. Git e processos sempre via `ArgumentList`, sem shell livre; nomes de branch/projeto/URL validados.
 - R3. A API escuta só em `127.0.0.1`. Exposição externa só com token + Host/Origin + Access (ver `docs/03-hospedagem-nuvem.md`).
 - R4. Limpeza automática só toca pastas com marcador `.prtester`, nunca com app rodando.

@@ -30,6 +30,7 @@ builder.Services.AddSingleton<ProfileStore>();
 builder.Services.AddSingleton<TestJobService>();
 builder.Services.AddSingleton<HistoryStore>();
 builder.Services.AddSingleton<ReviewService>();
+builder.Services.AddSingleton<AcceptService>();
 builder.Services.AddSingleton<RequirementsService>();
 builder.Services.AddSingleton<CipherService>();
 builder.Services.AddSingleton(sp => new IntegrationService(sp.GetRequiredService<ConfigStore>()));
@@ -383,6 +384,18 @@ app.MapPost("/api/review/{jobId}/approve", async (string jobId, ApproveRequest r
     }
     catch (InvalidOperationException e) { return Results.BadRequest(new { error = e.Message }); }
 });
+// Aceitar a PR: único ponto que escreve no repositório remoto. Tudo é reconferido no servidor.
+app.MapGet("/api/accept/{jobId}", async (string jobId, HistoryStore h, ConfigStore s, AcceptService accept, CancellationToken ct) =>
+    await ForEntry(jobId, h, s, ct, async (repo, entry) => Results.Ok(await accept.CheckAsync(repo, entry, ct))));
+app.MapPost("/api/accept/{jobId}/update-branch", async (string jobId, AcceptRequest req, HistoryStore h, ConfigStore s, AcceptService accept, CancellationToken ct) =>
+    await ForEntry(jobId, h, s, ct, async (repo, entry) =>
+    {
+        await accept.UpdateBranchAsync(repo, entry, req.Number, ct);
+        return Results.Ok(new { message = "Pedido enviado: o GitHub está atualizando o branch. Aguarde um instante e teste de novo." });
+    }));
+app.MapPost("/api/accept/{jobId}/merge", async (string jobId, AcceptRequest req, HistoryStore h, ConfigStore s, AcceptService accept, CancellationToken ct) =>
+    // Depois de confirmado, fechar a aba não interrompe o acompanhamento do merge.
+    await ForEntry(jobId, h, s, ct, async (repo, entry) => Results.Ok(new { message = await accept.AcceptAsync(repo, entry, req.Number, CancellationToken.None) })));
 app.MapPost("/api/jobs/{id}/cancel", (string id, TestJobService jobs) => jobs.Cancel(id) ? Results.Ok() : Results.NotFound());
 
 app.MapGet("/api/storage", (StorageService st) => Results.Ok(st.List()));
@@ -442,6 +455,16 @@ app.MapGet("/api/running", (RunService run) =>
 app.MapFallback(ServeIndex);
 app.Run();
 
+static async Task<IResult> ForEntry(string jobId, HistoryStore h, ConfigStore s, CancellationToken ct, Func<RepoConfig, HistoryEntry, Task<IResult>> action)
+{
+    var entry = (await h.ListAsync(ct)).FirstOrDefault(x => x.Id == jobId);
+    var repo = entry is null ? null : (await s.LoadAsync(ct)).Repos.FirstOrDefault(r => r.Id == entry.RepoId);
+    if (entry is null || repo is null) return Results.NotFound(new { error = "Teste não encontrado no histórico." });
+    try { return await action(repo, entry); }
+    catch (InvalidOperationException e) { return Results.BadRequest(new { error = e.Message }); }
+}
+
+internal sealed record AcceptRequest(int Number);
 internal sealed record ApproveRequest(bool Approved);
 internal sealed record UrlRequest(string Url);
 internal sealed record CipherRequest(string RepoId, CipherConfig? Config);
