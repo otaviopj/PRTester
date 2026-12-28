@@ -6,7 +6,7 @@ public static class GitCli
 {
     public static async Task<string> RunAsync(string repoPath, CancellationToken ct, params string[] args)
     {
-        var psi = new ProcessStartInfo("git") { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = repoPath };
+        var psi = new ProcessStartInfo("git") { RedirectStandardOutput = true, RedirectStandardError = true, StandardOutputEncoding = System.Text.Encoding.UTF8, StandardErrorEncoding = System.Text.Encoding.UTF8, UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = repoPath };
         psi.ArgumentList.Add("-C"); psi.ArgumentList.Add(repoPath);
         foreach (var a in args) psi.ArgumentList.Add(a);
         using var p = Process.Start(psi) ?? throw new InvalidOperationException("git não iniciou");
@@ -20,7 +20,7 @@ public static class GitCli
     /// <summary>Roda git sem repo (ex.: clone) e entrega cada linha de progresso do stderr (separado por \r ou \n).</summary>
     public static async Task RunWithProgressAsync(string workDir, Action<string> onProgress, CancellationToken ct, params string[] args)
     {
-        var psi = new ProcessStartInfo("git") { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = workDir };
+        var psi = new ProcessStartInfo("git") { RedirectStandardOutput = true, RedirectStandardError = true, StandardOutputEncoding = System.Text.Encoding.UTF8, StandardErrorEncoding = System.Text.Encoding.UTF8, UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = workDir };
         foreach (var a in args) psi.ArgumentList.Add(a);
         using var p = Process.Start(psi) ?? throw new InvalidOperationException("git não iniciou");
         _ = p.StandardOutput.ReadToEndAsync(ct);

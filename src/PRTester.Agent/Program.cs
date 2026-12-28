@@ -29,6 +29,7 @@ builder.Services.AddSingleton<StorageService>();
 builder.Services.AddSingleton<ProfileStore>();
 builder.Services.AddSingleton<TestJobService>();
 builder.Services.AddSingleton<HistoryStore>();
+builder.Services.AddSingleton<ReviewService>();
 builder.Services.AddSingleton<RequirementsService>();
 builder.Services.AddSingleton<CipherService>();
 builder.Services.AddSingleton(sp => new IntegrationService(sp.GetRequiredService<ConfigStore>()));
@@ -244,7 +245,7 @@ app.MapPost("/api/jobs", async (JobRequest req, ConfigStore s, IGitService git, 
             if (profile.Env == "Producao" && req.ConfirmProd != true)
                 return Results.BadRequest(new { error = "Perfil de PRODUÇÃO exige confirmação explícita." });
         }
-        var job = await jobs.StartAsync(repo.Id, b.Name, b.Sha, req.Projects, target, profile, ct, req.ConfirmServices == true);
+        var job = await jobs.StartAsync(repo.Id, b.Name, b.Sha, req.Projects, target, profile, ct, req.ConfirmServices == true, req.RunMerged == true);
         await s.UpdateAsync(c => c with { LastBranch = b.Name, LastRepoId = repo.Id }, ct);
         return Results.Ok(new { id = job.Id });
     }
@@ -254,7 +255,7 @@ app.MapGet("/api/jobs/{id}", (string id, TestJobService jobs) =>
 {
     if (jobs.Get(id) is not { } j) return Results.NotFound();
     string[] tail; lock (j.Log) tail = [.. j.Log.TakeLast(200)];
-    return Results.Ok(new { j.Id, j.Branch, Sha = j.Sha[..8], TargetSha = j.TargetSha?[..8], j.FetchWarning, j.State, j.Stage, j.Percent, j.ElapsedSeconds, j.Results, j.Apps, j.Check, j.MergeResults, j.Report, j.Steps, j.Problems, j.Tests, j.Baseline, j.RepoId, log = tail });
+    return Results.Ok(new { j.Id, j.Branch, Sha = j.Sha[..8], TargetSha = j.TargetSha?[..8], j.FetchWarning, j.State, j.Stage, j.Percent, j.ElapsedSeconds, j.Results, j.Apps, j.Check, j.Merged, j.MergeResults, j.Report, j.Steps, j.Problems, j.Tests, j.Baseline, j.RepoId, log = tail });
 });
 
 app.MapGet("/api/diagnostics", async (RequirementsService r, CancellationToken ct) => Results.Ok(await r.CheckAsync(ct)));
@@ -359,6 +360,29 @@ app.MapPost("/api/publish/{jobId}", async (string jobId, PublishRequest req, His
         catch (InvalidOperationException e) { errors.Add(e.Message); }
     return Results.Ok(new { links, errors });
 });
+// Commit testado x o que está no remoto agora, e a aprovação do testador.
+app.MapGet("/api/review/{jobId}", async (string jobId, HistoryStore h, ConfigStore s, ReviewService review, CancellationToken ct) =>
+{
+    var entry = (await h.ListAsync(ct)).FirstOrDefault(x => x.Id == jobId);
+    var repo = entry is null ? null : (await s.LoadAsync(ct)).Repos.FirstOrDefault(r => r.Id == entry.RepoId);
+    if (entry is null || repo is null) return Results.NotFound(new { error = "Teste não encontrado no histórico." });
+    try { return Results.Ok(await review.CheckAsync(repo.MirrorPath, entry, ct)); }
+    catch (InvalidOperationException e) { return Results.BadRequest(new { error = e.Message }); }
+});
+app.MapPost("/api/review/{jobId}/approve", async (string jobId, ApproveRequest req, HistoryStore h, ConfigStore s, ReviewService review, CancellationToken ct) =>
+{
+    var entry = (await h.ListAsync(ct)).FirstOrDefault(x => x.Id == jobId);
+    var repo = entry is null ? null : (await s.LoadAsync(ct)).Repos.FirstOrDefault(r => r.Id == entry.RepoId);
+    if (entry is null || repo is null) return Results.NotFound(new { error = "Teste não encontrado no histórico." });
+    try
+    {
+        if (req.Approved) await review.EnsureCanApproveAsync(repo.MirrorPath, entry, ct);
+        var saved = await h.SetApprovalAsync(jobId, req.Approved ? DateTimeOffset.Now : null, ct);
+        return saved is null ? Results.NotFound(new { error = "Teste não encontrado no histórico." })
+            : Results.Ok(await review.CheckAsync(repo.MirrorPath, saved, ct));
+    }
+    catch (InvalidOperationException e) { return Results.BadRequest(new { error = e.Message }); }
+});
 app.MapPost("/api/jobs/{id}/cancel", (string id, TestJobService jobs) => jobs.Cancel(id) ? Results.Ok() : Results.NotFound());
 
 app.MapGet("/api/storage", (StorageService st) => Results.Ok(st.List()));
@@ -418,11 +442,12 @@ app.MapGet("/api/running", (RunService run) =>
 app.MapFallback(ServeIndex);
 app.Run();
 
+internal sealed record ApproveRequest(bool Approved);
 internal sealed record UrlRequest(string Url);
 internal sealed record CipherRequest(string RepoId, CipherConfig? Config);
 internal sealed record ImportRequest(string RepoId, string File, int Index, string Name, string Env);
 internal sealed record PublishRequest(string Text, int? PrNumber, string? JiraKey);
-internal sealed record JobRequest(string RepoId, string Branch, string[] Projects, string? Target = null, string? ProfileId = null, bool? ConfirmProd = null, bool? ConfirmServices = null);
+internal sealed record JobRequest(string RepoId, string Branch, string[] Projects, string? Target = null, string? ProfileId = null, bool? ConfirmProd = null, bool? ConfirmServices = null, bool? RunMerged = null);
 internal sealed record ProjectsRequest(string RepoId, string[] Projects, string[]? Hidden = null);
 internal sealed record RefreshRequest(string RepoId);
 internal sealed record MergeRequest(string RepoId, string Branch, string Target);

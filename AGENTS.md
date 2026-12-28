@@ -8,7 +8,7 @@ Guia para qualquer agente/pessoa que altere este projeto. Regras abaixo são **d
 - R3. A API escuta só em `127.0.0.1`. Exposição externa só com token + Host/Origin + Access (ver `docs/03-hospedagem-nuvem.md`).
 - R4. Limpeza automática só toca pastas com marcador `.prtester`, nunca com app rodando.
 - R5. Banco é opcional; senhas só com DPAPI; ambiente Produção exige confirmação.
-- R6. Uma compilação por vez (um worktree reutilizado por repositório); apps de repositórios diferentes podem rodar juntos, e um novo teste encerra só os do mesmo repositório; merge em worktree efêmero apagado ao fim.
+- R6. Uma compilação por vez (um worktree reutilizado por repositório); apps de repositórios diferentes podem rodar juntos, e um novo teste encerra só os do mesmo repositório; merge de teste como commit só no espelho (ou em worktree efêmero apagado ao fim).
 - R7. Builds net48 usam o MSBuild do Visual Studio; Docker não é requisito.
 - R8. Sem commits automáticos neste projeto: o dono decide quando versionar.
 

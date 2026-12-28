@@ -5,6 +5,18 @@ export type PullsInfo = { configured: boolean; github: boolean; pulls: Pull[]; f
 
 type Item = { value: string; label: string };
 
+export type Tested = { repoId: string; branch: string; fullSha?: string | null; outcome: string; approvedAt?: string | null };
+
+/** Situação da PR pelo último teste do branch (o histórico vem do mais novo para o mais antigo). */
+export function testBadge(pull: Pull, history: Tested[]) {
+  const last = history.find((h) => h.branch === pull.branch);
+  if (!last) return { label: 'a testar', color: 'blue' };
+  if (last.fullSha !== pull.headSha) return { label: 'commit novo', color: 'orange' };
+  if (last.approvedAt) return { label: 'aprovada', color: 'teal' };
+  if (last.outcome === 'FALHOU') return { label: 'falhou', color: 'red' };
+  return last.outcome === 'subiu' || last.outcome === 'compilou' ? { label: 'testada', color: 'cyan' } : { label: 'com alertas', color: 'yellow' };
+}
+
 /** Uma PR por branch: a aberta mais nova; sem aberta, a fechada mais nova. */
 export function pullByBranch(pulls: Pull[]) {
   const map = new Map<string, Pull>();
@@ -42,12 +54,14 @@ export function groupBranches(branches: { name: string }[], plain: Item[], pulls
   ].filter((g) => g.items.length > 0);
 }
 
-export function PullOption({ label, pull }: { label: string; pull?: Pull }) {
+export function PullOption({ label, pull, history }: { label: string; pull?: Pull; history: Tested[] }) {
+  const tested = pull?.state === 'open' ? testBadge(pull, history) : undefined;
   return (
     <Group justify="space-between" wrap="nowrap" w="100%" gap="xs">
       <Text size="sm" style={{ wordBreak: 'break-word' }}>{label}</Text>
       {pull?.state === 'open' && (
         <Group gap={4} wrap="nowrap" style={{ flexShrink: 0 }}>
+          {tested && <Badge size="xs" color={tested.color}>{tested.label}</Badge>}
           {pull.draft && <Badge size="xs" color="gray">rascunho</Badge>}
           {pull.conflict && <Badge size="xs" color="red">conflito</Badge>}
         </Group>

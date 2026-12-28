@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Alert, AppShell, Badge, Button, Card, Chip, Group, Loader, NavLink, Progress, useComputedColorScheme, useMantineColorScheme, SegmentedControl, ActionIcon, Anchor, Select, Stack, Text, TextInput, Title } from '@mantine/core';
+import { Alert, AppShell, Badge, Button, Card, Chip, Group, Loader, NavLink, Progress, useComputedColorScheme, useMantineColorScheme, SegmentedControl, Checkbox, ActionIcon, Anchor, Select, Stack, Text, TextInput, Title } from '@mantine/core';
 import { IconCheck, IconEyeOff, IconFlask, IconHelp, IconHistory, IconMoon, IconPlayerPlay, IconSettings, IconStethoscope, IconSun } from '@tabler/icons-react';
 import Settings, { type Profile, envColor } from './Settings';
 import JobPanel, { type Job, type MergeChk } from './JobPanel';
@@ -7,7 +7,7 @@ import Diagnostics, { type Requirement } from './Diagnostics';
 import History from './History';
 import Running from './Running';
 import Help, { HelpTip } from './Help';
-import { groupBranches, pullByBranch, PullOption, type PullsInfo } from './pulls';
+import { groupBranches, pullByBranch, PullOption, type PullsInfo, type Tested } from './pulls';
 
 type Branch = { name: string; sha: string; lastCommit: string; author: string; isCurrent: boolean; localOnly?: boolean };
 type Repo = { id: string; name: string; url: string; sourcePath: string; mirrorPath: string; projects?: string[] | null; hidden?: string[] | null };
@@ -133,7 +133,9 @@ export default function App() {
   }, []);
 
   const [pullsInfo, setPullsInfo] = useState<PullsInfo>();
+  const [history, setHistory] = useState<Tested[]>([]);
   const loadPulls = useCallback(async (r: Repo) => {
+    api<Tested[]>('/api/history').then((h) => { if (activeRepo.current === r.id) setHistory(h.filter((x) => x.repoId === r.id)); }).catch(() => undefined);
     try {
       const info = await api<PullsInfo>(`/api/pulls?repoId=${encodeURIComponent(r.id)}`);
       if (activeRepo.current === r.id) setPullsInfo(info);
@@ -239,11 +241,12 @@ export default function App() {
   const [runError, setRunError] = useState<string>();
   const [jobId, setJobId] = useState<string>();
   const [running, setRunning] = useState(false);
+  const [runMerged, setRunMerged] = useState(true);
   const execute = async () => {
     if (!repo || !branch) return;
     setRunning(true); setJobId(undefined); setRunError(undefined); setJob(undefined);
     try {
-      const { id } = await api<{ id: string }>('/api/jobs', { repoId: repo.id, branch, projects, target: mode === 'mrg' ? target : undefined, profileId: profileId ?? undefined, confirmProd: profile?.env === 'Producao' ? confirmProd : undefined, confirmServices: needsService ? confirmServices : undefined });
+      const { id } = await api<{ id: string }>('/api/jobs', { repoId: repo.id, branch, projects, target: mode === 'mrg' ? target : undefined, runMerged: mode === 'mrg' ? runMerged : undefined, profileId: profileId ?? undefined, confirmProd: profile?.env === 'Producao' ? confirmProd : undefined, confirmServices: needsService ? confirmServices : undefined });
       let j: Job;
       setJobId(id);
       do {
@@ -253,7 +256,7 @@ export default function App() {
       } while (j.state === 'queued' || j.state === 'running');
       if (j.state === 'error') setRunError(j.stage || 'O teste falhou. Veja o log abaixo.');
     } catch (e) { setRunError(String((e as Error).message)); }
-    finally { setRunning(false); }
+    finally { setRunning(false); void loadPulls(repo); }
   };
 
   // Lê os .csproj do branch; acrescenta à lista os que ainda não estão (bibliotecas ficam de fora: o build já as compila).
@@ -409,7 +412,7 @@ export default function App() {
             )}
             {!!pullsInfo?.forks && <Text size="xs" c="dimmed">{pullsInfo.forks} PR(s) aberta(s) de fork não aparecem aqui.</Text>}
             <Group grow>
-              <Select label="Branch a testar" searchable data={branchData} renderOption={({ option }) => <PullOption label={option.label} pull={pulls.get(option.value)} />} maxDropdownHeight={420} value={branch} onChange={(v) => { setBranch(v); if (repo) refresh(repo, branches, [v, target]); }} disabled={!repo} />
+              <Select label="Branch a testar" searchable data={branchData} renderOption={({ option }) => <PullOption label={option.label} pull={pulls.get(option.value)} history={history} />} maxDropdownHeight={420} value={branch} onChange={(v) => { setBranch(v); if (repo) refresh(repo, branches, [v, target]); }} disabled={!repo} />
               <Select label="Branch destino do merge" searchable data={data} value={target} onChange={(v) => { setTarget(v); if (repo) refresh(repo, branches, [branch, v]); }} disabled={!repo} />
             </Group>
             {branch && pulls.get(branch)?.state === 'open' && (
@@ -420,6 +423,7 @@ export default function App() {
           <Card withBorder><Stack>
             <Group gap={4}><Text size="xs" c="dimmed" tt="uppercase">2 · O que testar</Text><HelpTip topic="Branches e merge" /></Group>
             <SegmentedControl value={mode} onChange={setMode} data={[{ value: 'iso', label: 'Somente o branch (isolado)' }, { value: 'mrg', label: 'Isolado + merge com destino' }]} />
+            {mode === 'mrg' && <Checkbox checked={runMerged} onChange={(e) => setRunMerged(e.currentTarget.checked)} label="Rodar o resultado do merge (recomendado)" description="Compila, testa e abre o app já com o destino, como vai ficar depois de aceitar a PR." />}
             {mode === 'mrg' && !chk && <Text size="xs" c="dimmed">Simulando merge…</Text>}
             {chk && (
               <Alert color={chk.clean ? 'teal' : 'red'} title={chk.clean ? 'Merge limpo' : `Conflito em ${chk.conflicts.length} arquivo(s)`}>
@@ -495,11 +499,11 @@ export default function App() {
             </Alert>
           )}
           <Button size="md" leftSection={<IconPlayerPlay size={18} />} disabled={!branch || !repo || projects.length === 0 || (needsService && !confirmServices) || (profile?.env === 'Producao' && !confirmProd)} loading={running} onClick={execute}>
-            Executar teste · {projects.length} projeto(s) · {mode === 'iso' ? 'isolado' : 'isolado + pós-merge'}
+            Executar teste · {projects.length} projeto(s) · {mode === 'iso' ? 'isolado' : runMerged ? 'resultado do merge' : 'isolado + pós-merge'}
           </Button>
           {running && jobId && <Button size="xs" color="red" variant="outline" w="fit-content" onClick={() => fetch(`/api/jobs/${jobId}/cancel`, { method: 'POST' })}>Cancelar teste</Button>}
           {runError && <Alert color="red" title="Não foi possível executar o teste">{runError}</Alert>}
-          {job && <JobPanel key={job.id} job={job} target={target} running={running} />}
+          {job && <JobPanel key={job.id} job={job} target={target} running={running} onReview={() => repo && loadPulls(repo)} />}
           {config && !repo && <Text size="sm" c="dimmed">Cole o link do repositório e clique em Localizar.</Text>}
         </Stack>
         )}

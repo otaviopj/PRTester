@@ -21,6 +21,9 @@ public sealed class TestJob
     public Dictionary<string, string> Results { get; } = new(); // projeto -> built|running|error
     public List<RunningApp> Apps { get; } = [];
     public string? Target { get; init; }
+    /// <summary>Pedido: rodar o resultado do merge. Merged = o que foi compilado já é o merge.</summary>
+    public bool RunMerged { get; init; }
+    public bool Merged { get; set; }
     public DbProfile? Profile { get; init; }
     public MergeCheck? Check { get; set; }
     public Dictionary<string, string> MergeResults { get; } = new();
@@ -68,7 +71,7 @@ public sealed partial class TestJobService(ConfigStore store, WorktreeService wo
         return true;
     }
 
-    public async Task<TestJob> StartAsync(string repoId, string branch, string sha, string[] projects, string? target, DbProfile? profile, CancellationToken ct, bool allowServices = false)
+    public async Task<TestJob> StartAsync(string repoId, string branch, string sha, string[] projects, string? target, DbProfile? profile, CancellationToken ct, bool allowServices = false, bool runMerged = false)
     {
         var cfg = await store.LoadAsync(ct);
         var repo = cfg.Repos.FirstOrDefault(r => r.Id == repoId) ?? throw new InvalidOperationException("Repositório não cadastrado.");
@@ -76,9 +79,10 @@ public sealed partial class TestJobService(ConfigStore store, WorktreeService wo
         if (projects.Any(p => !ProjectName().IsMatch(p))) throw new InvalidOperationException("Nome de projeto inválido.");
         var fullSha = await worktrees.ResolveShaAsync(repo.MirrorPath, sha, ct);
 
-        var job = new TestJob { Id = Guid.NewGuid().ToString("N"), RepoId = repoId, Branch = branch, Sha = fullSha, Projects = projects, Target = target, Profile = profile, AllowServices = allowServices };
+        var job = new TestJob { Id = Guid.NewGuid().ToString("N"), RepoId = repoId, Branch = branch, Sha = fullSha, Projects = projects, Target = target, Profile = profile, AllowServices = allowServices, RunMerged = runMerged && target is not null };
         job.Steps.AddRange([new("fetch", "Atualizar"), new("worktree", "Preparar"), new("build", "Compilar"), new("start", "Iniciar")]);
-        if (target is not null) job.Steps.Add(new("merge", "Merge"));
+        if (job.RunMerged) job.Steps.Insert(1, new("merge", "Merge"));
+        else if (target is not null) job.Steps.Add(new("merge", "Merge"));
         _jobs[job.Id] = job;
         _ = Task.Run(() => RunAsync(job, repo.MirrorPath));
         return job;
@@ -109,9 +113,15 @@ public sealed partial class TestJobService(ConfigStore store, WorktreeService wo
             job.Begin("fetch");
             await RefreshAsync(job, mirror, Line);
             ct.ThrowIfCancellationRequested();
+            var buildSha = job.Sha;
+            if (job.RunMerged)
+            {
+                job.Begin("merge");
+                buildSha = await MergeCommitAsync(job, mirror, Line, ct);
+            }
             job.Begin("worktree");
-            job.Stage = "Preparando worktree"; Line($"> worktree em {job.Sha[..8]} ({job.Branch})");
-            var wt = await worktrees.EnsureAsync(job.RepoId, mirror, job.Sha, ct);
+            job.Stage = "Preparando worktree"; Line($"> worktree em {buildSha[..8]} ({(job.Merged ? $"{job.Branch} + {job.Target}" : job.Branch)})");
+            var wt = await worktrees.EnsureAsync(job.RepoId, mirror, buildSha, ct);
 
             var builder = new ProjectBuilder(wt, Line, ct);
             var projects = job.Projects.Select(name => ProjectInspector.Read(WorktreeService.FindProject(wt, name)
@@ -156,12 +166,13 @@ public sealed partial class TestJobService(ConfigStore store, WorktreeService wo
                 if (app.Kind == "finished" && app.Warning is not null) job.Apps.Add(app);
                 Line(app.Url is not null ? $"> {p.Name} em {app.Url}" : app.Kind == "finished" ? $"> {p.Name} terminou" : app.Service is not null ? $"> {p.Name} instalado como {app.Service}" : $"> {p.Name} aberto (pid {app.Pid})");
             }
-            if (job.Target is not null)
+            if (job.Target is not null && !job.Merged)
             {
                 job.Begin("merge");
                 await MergePhaseAsync(job, mirror, Line, ct);
                 if (job.Check is { Clean: false } || job.MergeResults.Values.Any(v => v is "error" or "tests-failed")) job.Close("error");
-            }            job.Close("done");
+            }
+            job.Close("done");
             job.Percent = 100;
             job.Stage = job.Apps.Any(a => a.Warning is not null) ? "Há app com erro"
                 : job.Tests.Values.Any(t => !t.Ok) ? "Há testes falhando"
@@ -200,7 +211,8 @@ public sealed partial class TestJobService(ConfigStore store, WorktreeService wo
         try
         {
             await history.AddAsync(new HistoryEntry(job.Id, DateTimeOffset.Now, job.RepoId, job.Branch, job.Sha[..8], job.Target,
-                job.Projects, TestReport.Outcome(job, failure), job.ElapsedSeconds, job.Report), default);
+                job.Projects, TestReport.Outcome(job, failure), job.ElapsedSeconds, job.Report,
+                job.Sha, job.TargetSha, job.Merged), default);
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { lock (job.Log) job.Log.Add("! histórico não gravado: " + e.Message); }
         job.State = state;
@@ -234,6 +246,19 @@ public sealed partial class TestJobService(ConfigStore store, WorktreeService wo
         line($"> commit testado {job.Sha[..8]}" + (job.TargetSha is { } t ? $" · destino {job.Target} {t[..8]}" : ""));
     }
 
+    /// <summary>Gera no espelho o commit "destino + branch" para compilar e rodar. Com conflito não há o que rodar.</summary>
+    private async Task<string> MergeCommitAsync(TestJob job, string mirror, Action<string> line, CancellationToken ct)
+    {
+        job.Stage = $"Aplicando merge com {job.Target}"; line($"> merge {job.Branch} + {job.Target}");
+        job.Check = await merges.CheckAsync(mirror, job.Branch, job.Target!, ct);
+        line("> " + job.Check.Details);
+        if (!job.Check.Clean)
+            throw new InvalidOperationException($"Merge com conflito em {job.Check.Conflicts.Count} arquivo(s): não há o que rodar. Atualize o branch com {job.Target} e resolva.");
+        var commit = await merges.CommitAsync(mirror, job.TargetSha ?? throw new InvalidOperationException("Destino não encontrado no remoto."), job.Sha, ct);
+        job.Merged = true;
+        return commit;
+    }
+
     /// <summary>N1 (merge-tree) + N2 (merge real em worktree efêmero) + N3 (build do resultado). Efêmero é apagado ao fim.</summary>
     private async Task MergePhaseAsync(TestJob job, string mirror, Action<string> line, CancellationToken ct)
     {
@@ -265,7 +290,8 @@ public sealed partial class TestJobService(ConfigStore store, WorktreeService wo
                 }
                 else job.MergeResults[name] = ok ? "built" : "error";
             }
-        }        catch (InvalidOperationException e) { line("! merge: " + e.Message); job.MergeResults["merge"] = "error"; }
+        }
+        catch (InvalidOperationException e) { line("! merge: " + e.Message); job.MergeResults["merge"] = "error"; }
         finally { await worktrees.RemoveAsync(mid, mirror, default); }
     }
 

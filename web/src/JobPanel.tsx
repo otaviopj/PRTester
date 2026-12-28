@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { Alert, Anchor, Badge, Button, Card, Code, CopyButton, Group, Progress, Stack, Tabs, Text } from '@mantine/core';
 import { IconAlertTriangle, IconCheck, IconCircle, IconLoader2, IconX } from '@tabler/icons-react';
 import Publish from './Publish';
+import Review from './Review';
 import { call } from './api';
 import { HelpTip } from './Help';
 
@@ -12,7 +13,7 @@ type Step = { key: string; title: string; status: 'todo' | 'current' | 'done' | 
 type Problem = { code?: string | null; message: string; file?: string | null; line?: number | null; project?: string | null; machine: boolean; hint?: string | null; url?: string | null; command?: string | null };
 export type Job = {
   id: string; repoId: string; branch: string; sha: string; targetSha?: string; fetchWarning?: string; state: string; stage: string; percent?: number | null; elapsedSeconds: number;
-  baseline?: string | null; results: Record<string, string>; tests?: Record<string, Tests>; apps?: App[]; log: string[]; steps?: Step[]; problems?: Problem[]; report?: string; check?: MergeChk; mergeResults?: Record<string, string>;
+  baseline?: string | null; results: Record<string, string>; tests?: Record<string, Tests>; apps?: App[]; log: string[]; steps?: Step[]; problems?: Problem[]; report?: string; check?: MergeChk; mergeResults?: Record<string, string>; merged?: boolean;
 };
 
 const resultText: Record<string, { label: string; color: string }> = {
@@ -64,7 +65,7 @@ function ProblemCard({ p }: { p: Problem }) {
   );
 }
 
-export default function JobPanel({ job, target, running }: { job: Job; target: string | null; running: boolean }) {
+export default function JobPanel({ job, target, running, onReview }: { job: Job; target: string | null; running: boolean; onReview?: () => void }) {
   const [tab, setTab] = useState<string | null>(null);
   const [stopping, setStopping] = useState(false);
   const [stopped, setStopped] = useState(false);
@@ -97,6 +98,7 @@ export default function JobPanel({ job, target, running }: { job: Job; target: s
       </Group>
       <Progress value={job.percent ?? 100} animated={job.state === 'running'} color={job.state === 'error' ? 'red' : undefined} />
       <Text size="xs" c="dimmed">{job.stage} · {Math.round(job.elapsedSeconds)}s</Text>
+      {job.merged && <Text size="xs" c="teal">Rodando o resultado do merge ({job.branch} + {target}).</Text>}
       {job.fetchWarning && <Alert color="yellow">{job.fetchWarning}</Alert>}
       {job.baseline && <Alert color="blue" title="Comparação com o destino">{job.baseline}</Alert>}
 
@@ -124,6 +126,7 @@ export default function JobPanel({ job, target, running }: { job: Job; target: s
             );
           })}
           {Object.keys(job.results).length === 0 && <Text size="sm" c="dimmed">{job.state === 'error' ? job.stage : 'Aguardando a compilação…'}</Text>}
+          {!running && !!job.report && <Review jobId={job.id} watch onChanged={onReview} />}
           {!running && !!job.report && <Publish jobId={job.id} />}
           {!running && !!job.apps?.length && (stopped
             ? <Alert color="teal" py={4}>Parado: aplicativos deste repositório encerrados.</Alert>

@@ -36,6 +36,14 @@ public sealed class MergeService
             code == 0 ? "Merge limpo (sem conflito de texto)." : $"{conflicts.Count} arquivo(s) em conflito.", branchUrl);
     }
 
+    /// <summary>Cria (só nos objetos do espelho) o commit do merge, sem ref e sem checkout. Só chamar com merge limpo.</summary>
+    public async Task<string> CommitAsync(string mirror, string targetSha, string branchSha, CancellationToken ct)
+    {
+        var tree = (await GitCli.RunAsync(mirror, ct, "merge-tree", "--write-tree", "--no-messages", targetSha, branchSha)).Split('\n')[0].Trim();
+        return (await GitCli.RunAsync(mirror, ct, "-c", "user.name=PRTester", "-c", "user.email=prtester@local",
+            "commit-tree", tree, "-p", targetSha, "-p", branchSha, "-m", "PRTester: merge de teste")).Trim();
+    }
+
     /// <summary>Só responde se há conflito; null quando um dos branches não está no espelho.</summary>
     public async Task<bool?> ConflictsAsync(string mirror, string branch, string target, CancellationToken ct)
     {

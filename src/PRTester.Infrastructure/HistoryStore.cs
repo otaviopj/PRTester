@@ -2,7 +2,8 @@ using System.Text.Json;
 
 namespace PRTester.Infrastructure;
 
-public sealed record HistoryEntry(string Id, DateTimeOffset At, string RepoId, string Branch, string Sha, string? Target, string[] Projects, string Outcome, double Seconds, string Report);
+public sealed record HistoryEntry(string Id, DateTimeOffset At, string RepoId, string Branch, string Sha, string? Target, string[] Projects, string Outcome, double Seconds, string Report,
+    string? FullSha = null, string? FullTargetSha = null, bool Merged = false, DateTimeOffset? ApprovedAt = null);
 
 /// <summary>Últimos testes em history.json. Guarda o relatório já sanitizado; falha de disco não derruba o teste.</summary>
 public sealed class HistoryStore(ConfigStore store)
@@ -29,12 +30,31 @@ public sealed class HistoryStore(ConfigStore store)
         await _gate.WaitAsync(ct);
         try
         {
-            List<HistoryEntry> list = [entry, .. await ListAsync(ct)];
-            Directory.CreateDirectory(store.DataRoot);
-            var tmp = FilePath + ".tmp";
-            await File.WriteAllTextAsync(tmp, JsonSerializer.Serialize(list.Take(Max), Json), ct);
-            File.Move(tmp, FilePath, overwrite: true);
+            await SaveAsync([entry, .. await ListAsync(ct)], ct);
         }
         finally { _gate.Release(); }
+    }
+
+    public async Task<HistoryEntry?> SetApprovalAsync(string id, DateTimeOffset? at, CancellationToken ct)
+    {
+        await _gate.WaitAsync(ct);
+        try
+        {
+            var list = (await ListAsync(ct)).ToList();
+            var i = list.FindIndex(e => e.Id == id);
+            if (i < 0) return null;
+            list[i] = list[i] with { ApprovedAt = at };
+            await SaveAsync(list, ct);
+            return list[i];
+        }
+        finally { _gate.Release(); }
+    }
+
+    private async Task SaveAsync(IEnumerable<HistoryEntry> list, CancellationToken ct)
+    {
+        Directory.CreateDirectory(store.DataRoot);
+        var tmp = FilePath + ".tmp";
+        await File.WriteAllTextAsync(tmp, JsonSerializer.Serialize(list.Take(Max), Json), ct);
+        File.Move(tmp, FilePath, overwrite: true);
     }
 }

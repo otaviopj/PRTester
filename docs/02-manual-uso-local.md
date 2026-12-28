@@ -46,7 +46,7 @@ Compilar e testar **executa código do repositório** na sua máquina: cadastre 
 - **Branch destino do merge:** padrão `develop`, `main` ou `master`.
 - **Buscar últimas alterações:** força o fetch. Commits novos aparecem em aviso azul. Todo teste também faz fetch antes de começar.
 - **Somente o branch:** testa o branch como está.
-- **Isolado + merge:** mostra na hora se há conflito, com o último autor de cada arquivo. Ao executar, se o merge for limpo, o resultado é compilado (e os testes selecionados rodam) numa pasta temporária. O app pós-merge não é executado.
+- **Isolado + merge:** mostra na hora se há conflito, com o último autor de cada arquivo. Com **Rodar o resultado do merge** marcado (padrão), o PRTester junta o branch com o destino e compila, testa e **abre o app já mergeado**, como vai ficar depois de aceitar a PR; com conflito, nada roda e os arquivos são listados. Desmarcado, ele roda o branch sozinho e só compila o merge numa pasta temporária. Nada é enviado ao repositório.
 
 ## Projetos
 
@@ -78,6 +78,17 @@ No HTTPS o IIS Express usa o certificado de desenvolvimento; se o navegador avis
    - **Relatório:** texto pronto para copiar, sem caminhos da sua máquina nem senhas em URL. Revise antes de enviar: mensagens de erro podem citar dados do projeto.
 4. App que responde HTTP 500 ou não responde em 2 minutos aparece como **Atenção**.
 5. Se o build falhar e houver branch destino, o PRTester compila o mesmo projeto no destino e diz se o erro **já existia**.
+
+## Aprovar o teste
+
+O teste vale para um commit específico. Se o dev enviar algo depois, o que você testou não é mais o que está na PR.
+
+1. Rode o teste (de preferência **Isolado + merge**) e use o app.
+2. O PRTester confere o remoto a cada minuto enquanto o resultado está na tela; **Conferir commits novos** faz na hora. Commit novo aparece em vermelho, com autor, mensagem e arquivos. Commit novo no destino aparece em laranja.
+3. Deu certo? Clique **Aprovei o teste**. Só vale para teste que passou, com o branch ainda no commit testado. **Desfazer** remove.
+4. Na lista de PRs os selos mostram: **a testar**, **testada**, **aprovada**, **falhou**, **com alertas** ou **commit novo** (pelos últimos 50 testes deste PC).
+
+A aprovação fica só neste PC: não aprova a PR no GitHub e não impede o dev de enviar commits.
 
 ## Rodando agora
 

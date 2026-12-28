@@ -16,6 +16,7 @@ public static partial class TestReport
         var m = job.Check;
         if (m?.BranchUrl is not null) sb.AppendLine($"- Branch: {m.BranchUrl}");
         sb.AppendLine($"- Commit testado: `{Short(job.Sha)}`" + (job.TargetSha is { } t ? $" · `{job.Target}` @ `{Short(t)}`" : ""));
+        if (job.Merged) sb.AppendLine($"- Compilado e executado: **resultado do merge** (`{job.Target}` + `{job.Branch}`)");
         if (job.FetchWarning is not null) sb.AppendLine($"- ⚠ {job.FetchWarning}");
         sb.AppendLine($"- Resultado: **{Outcome(job, failure)}**");
         if (failure is not null) sb.AppendLine($"- Motivo: {failure}");
